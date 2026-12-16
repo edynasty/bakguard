@@ -88,7 +88,7 @@ At startup, `bakguard server` inspects `data_dir/repo.json` and your config:
 | **Fresh directory** (no `repo.json`) | Neither `at_rest_keyfile` nor `repo_keyfile` | **Mode 2 (`indexed`, plaintext)** | Plain wire API + unencrypted disk; FTS5 search, Web UI, server GC. |
 | **Fresh directory** (no `repo.json`) | `at_rest_keyfile` set | **Mode 2 (`indexed`, encrypted at rest)** | Plain wire API over TLS/Tailscale; server encrypts blobs/manifests at rest with `at_rest_keyfile`; FTS5 search, Web UI, server GC. |
 | **Existing unencrypted AIO dir** | Neither keyfile set | **Mode 2 (`indexed`, plaintext)** | Automatically reindexes existing manifests into `server-index.db`. |
-| **Existing Mode 1 E2E encrypted AIO dir** | Neither keyfile set (no `repo_keyfile`) | **Mode 1 (`opaque-relay`)** | **Zero-knowledge server**: clients encrypt/decrypt locally; server stores/relays ciphertext blobs & manifests without decrypting. Search/reindex/GC endpoints return `opaque-relay` error (`501`/`409`), and cloud offload copies ciphertext raw without re-encryption! |
+| **Existing Mode 1 E2E encrypted AIO dir** | Neither keyfile set (no `repo_keyfile`) | **Mode 1 (`opaque-relay`)** | **Zero-knowledge server**: clients encrypt/decrypt locally; server stores/relays ciphertext blobs & manifests without decrypting. Search/reindex/GC endpoints return `opaque-relay` error (`409 Conflict`), and cloud offload copies ciphertext raw without re-encryption! |
 | **Existing Mode 1 E2E encrypted AIO dir** | `repo_keyfile` set to shared `aio.key` | **Mode 1 (`indexed`, trusted server)** | Server decrypts manifests to build FTS5 search index & Web UI, runs server GC, and can re-encrypt when offloading to cloud targets. Wire uploads from clients remain Mode 1 encrypted. |
 
 > **Important:** `at_rest_keyfile` is for fresh Mode 2 server-managed repositories; `repo_keyfile` is for unlocking an existing client-encrypted Mode 1 AIO directory.
@@ -106,7 +106,7 @@ cd /path/to/bakguard
 docker build -f deploy/Dockerfile -t ghcr.io/edynasty/bakguard:latest .
 ```
 
-*(Alternatively, you can run directly inside the repository's `deploy/` directory via `docker compose -f deploy/docker-compose.yml up -d --build` after creating `deploy/data` and `deploy/server.yaml`, because `deploy/docker-compose.yml` sets `build.context: ..` relative to `deploy/`.)*
+*(Alternatively, you can run `docker compose -f deploy/docker-compose.yml up -d --build` from the repository root—or `docker compose up -d --build` inside `deploy/`—after creating `deploy/data` and `deploy/server.yaml`, because `deploy/docker-compose.yml` sets `build.context: ..` relative to `deploy/`.)*
 
 Then prepare a standalone runtime directory (e.g., `~/bakguard-server`):
 

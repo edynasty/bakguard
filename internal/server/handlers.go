@@ -721,6 +721,7 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request, rul
 		writeJSONResponse(w, http.StatusOK, map[string]any{"snapshots": []catalog.SnapshotSummary{}})
 		return
 	}
+	q.HostPrefix = rule.rule.HostPrefix
 
 	results, err := s.catalog.Find(q)
 	if err != nil {
@@ -1289,7 +1290,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, rule *compi
 			resp.UniqueBlobCount = catStats.UniqueBlobCount
 		}
 	} else {
-		sums, err := s.catalog.Find(catalog.FindQuery{})
+		sums, err := s.catalog.Find(catalog.FindQuery{HostPrefix: rule.rule.HostPrefix})
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "query host-scoped snapshots")
 			return

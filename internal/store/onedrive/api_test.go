@@ -1456,3 +1456,230 @@ func TestOneDriveInvalidNextExpectedRanges(t *testing.T) {
 		})
 	}
 }
+
+func TestOneDriveExplicitNullFacets(t *testing.T) {
+	const tokVal = "valid-od-token"
+	tokenFile := filepath.Join(t.TempDir(), "token.json")
+	if err := onedrive.SaveToken(tokenFile, &onedrive.Token{
+		AccessToken:  tokVal,
+		RefreshToken: "rt",
+		TokenType:    "Bearer",
+		Expiry:       time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.EscapedPath()
+		switch {
+		case p == "/v1.0/me/drive/special/approot:/docs/report.txt:":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{
+				"id": "file-1",
+				"name": "report.txt",
+				"size": 42,
+				"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+				"eTag": "\"etag-1\"",
+				"file": {},
+				"folder": null
+			}`)
+		case p == "/v1.0/me/drive/special/approot:/docs/nofile.txt:":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{
+				"id": "file-2",
+				"name": "nofile.txt",
+				"size": 7,
+				"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+				"folder": null
+			}`)
+		case p == "/v1.0/me/drive/special/approot/children":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{
+						"id": "file-top",
+						"name": "top.txt",
+						"size": 12,
+						"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+						"eTag": "\"etag-top\"",
+						"file": {},
+						"folder": null
+					},
+					{
+						"id": "dir-docs",
+						"name": "docs",
+						"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+						"file": null,
+						"folder": {"childCount": 1}
+					}
+				]
+			}`)
+		case p == "/v1.0/me/drive/special/approot:/docs:/children":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{
+						"id": "file-1",
+						"name": "report.txt",
+						"size": 42,
+						"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+						"eTag": "\"etag-1\"",
+						"file": {},
+						"folder": null
+					}
+				]
+			}`)
+		default:
+			writeGraphJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"code": "itemNotFound"}})
+		}
+	}))
+	defer srv.Close()
+
+	st, err := onedrive.NewAPIStore("od-null-facets", onedrive.APIConfig{
+		OAuth: onedrive.OAuthConfig{
+			ClientID:  "cid",
+			TokenFile: tokenFile,
+		},
+		BaseURL: srv.URL + "/v1.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	info, err := st.Stat(ctx, "docs/report.txt")
+	if err != nil {
+		t.Fatalf("Stat(file with folder:null) error = %v", err)
+	}
+	if info.Key != "docs/report.txt" || info.Size != 42 {
+		t.Fatalf("Stat() = %+v, want docs/report.txt size=42", info)
+	}
+	infoNoFile, err := st.Stat(ctx, "docs/nofile.txt")
+	if err != nil {
+		t.Fatalf("Stat(file with folder:null and omitted file) error = %v", err)
+	}
+	if infoNoFile.Key != "docs/nofile.txt" || infoNoFile.Size != 7 {
+		t.Fatalf("Stat(nofile.txt) = %+v, want size=7", infoNoFile)
+	}
+
+	objs, err := st.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	var keys []string
+	for _, o := range objs {
+		keys = append(keys, o.Key)
+	}
+	wantKeys := []string{"docs/report.txt", "top.txt"}
+	if !slices.Equal(keys, wantKeys) {
+		t.Fatalf("List() keys = %v, want %v", keys, wantKeys)
+	}
+}
+
+func TestOneDriveNextLinkOriginValidation(t *testing.T) {
+	const tokVal = "secret-bearer-token"
+	tokenFile := filepath.Join(t.TempDir(), "token.json")
+	if err := onedrive.SaveToken(tokenFile, &onedrive.Token{
+		AccessToken:  tokVal,
+		RefreshToken: "rt",
+		TokenType:    "Bearer",
+		Expiry:       time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("rejects_different_host_without_sending_token", func(t *testing.T) {
+		var evilHits atomic.Int64
+		var evilSawAuth atomic.Int64
+		evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			evilHits.Add(1)
+			if r.Header.Get("Authorization") != "" {
+				evilSawAuth.Add(1)
+			}
+			writeGraphJSON(w, http.StatusOK, map[string]any{"value": []any{}})
+		}))
+		defer evilSrv.Close()
+
+		goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeGraphJSON(w, http.StatusOK, map[string]any{
+				"value": []any{
+					map[string]any{
+						"id":                   "1",
+						"name":                 "a.txt",
+						"size":                 1,
+						"lastModifiedDateTime": "2026-12-16T00:00:00Z",
+						"file":                 map[string]any{},
+					},
+				},
+				"@odata.nextLink": evilSrv.URL + "/steal?$skiptoken=2",
+			})
+		}))
+		defer goodSrv.Close()
+
+		st, err := onedrive.NewAPIStore("od-evil-nextlink", onedrive.APIConfig{
+			OAuth: onedrive.OAuthConfig{
+				ClientID:  "cid",
+				TokenFile: tokenFile,
+			},
+			BaseURL: goodSrv.URL + "/v1.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := st.List(context.Background(), ""); err == nil {
+			t.Fatal("List() with cross-origin @odata.nextLink succeeded, want error")
+		}
+		if evilHits.Load() != 0 || evilSawAuth.Load() != 0 {
+			t.Fatalf("cross-origin @odata.nextLink was contacted (hits=%d, auth=%d)", evilHits.Load(), evilSawAuth.Load())
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		nextLink string
+	}{
+		{
+			name:     "rejects_https_to_http_downgrade",
+			nextLink: "http://graph.example.invalid/v1.0/me/drive/special/approot/children?$skiptoken=2",
+		},
+		{
+			name:     "rejects_protocol_relative_host_change",
+			nextLink: "//evil.example.invalid/v1.0/me/drive/special/approot/children?$skiptoken=2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					n := calls.Add(1)
+					if n == 1 {
+						return jsonHTTPResp(http.StatusOK, map[string]any{
+							"value":           []any{},
+							"@odata.nextLink": tc.nextLink,
+						}), nil
+					}
+					return jsonHTTPResp(http.StatusOK, map[string]any{"value": []any{}}), nil
+				}),
+			}
+			st, err := onedrive.NewAPIStore("od-nextlink-"+tc.name, onedrive.APIConfig{
+				OAuth: onedrive.OAuthConfig{
+					ClientID:  "cid",
+					TokenFile: tokenFile,
+				},
+				BaseURL:    "https://graph.example.invalid/v1.0",
+				HTTPClient: client,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := st.List(context.Background(), ""); err == nil {
+				t.Fatalf("List() with %s unexpectedly succeeded", tc.name)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("calls = %d, want 1 (must reject invalid @odata.nextLink before requesting it)", calls.Load())
+			}
+		})
+	}
+}

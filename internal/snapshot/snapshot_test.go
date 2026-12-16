@@ -812,3 +812,201 @@ func TestVerifyPruneAndGCGraceWindow(t *testing.T) {
 		t.Fatal("GC deleted blob referenced by another host's manifest in Repo")
 	}
 }
+
+type zeroModTimeTestStore struct {
+	*local.Store
+	listZeroModTime bool
+	statOverride    func(ctx context.Context, key string) (store.ObjectInfo, error)
+}
+
+func (s *zeroModTimeTestStore) List(ctx context.Context, prefix string) ([]store.ObjectInfo, error) {
+	items, err := s.Store.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if s.listZeroModTime {
+		for i := range items {
+			items[i].ModTime = time.Time{}
+		}
+	}
+	return items, nil
+}
+
+func (s *zeroModTimeTestStore) Stat(ctx context.Context, key string) (store.ObjectInfo, error) {
+	if s.statOverride != nil {
+		return s.statOverride(ctx, key)
+	}
+	return s.Store.Stat(ctx, key)
+}
+
+func TestGCZeroModTimeRespectsGraceAndStatFallback(t *testing.T) {
+	ctx := context.Background()
+	baseNow := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	seedOrphan := func(t *testing.T, statFn func(ctx context.Context, key string) (store.ObjectInfo, error)) (*snapshot.Engine, *cas.Repo, string) {
+		t.Helper()
+		inner, err := local.New("remote-zero-mtime", "mount", t.TempDir())
+		if err != nil {
+			t.Fatalf("local.New: %v", err)
+		}
+		st := &zeroModTimeTestStore{
+			Store:           inner,
+			listZeroModTime: true,
+			statOverride:    statFn,
+		}
+		repo, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: false})
+		if err != nil {
+			t.Fatalf("InitRepo: %v", err)
+		}
+		eng := &snapshot.Engine{Repo: repo, HostID: "host-1", Now: func() time.Time { return baseNow }}
+
+		src := filepath.Join(t.TempDir(), "orphan.txt")
+		writeFile(t, src, []byte("orphan-payload-"+t.Name()), 0o644)
+		m, err := eng.Save(ctx, snapshot.SaveOptions{
+			Path:           src,
+			Reason:         "will be pruned",
+			RetentionClass: cas.RetentionEphemeral,
+		})
+		if err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		if _, err := eng.Prune(ctx, snapshot.PruneOptions{SnapshotIDs: []string{m.SnapshotID}}); err != nil {
+			t.Fatalf("Prune: %v", err)
+		}
+		return eng, repo, m.Entries[0].SHA256
+	}
+
+	t.Run("ListAndStatZeroModTimeProtectedUnlessExplicitZeroGrace", func(t *testing.T) {
+		var eng *snapshot.Engine
+		var repo *cas.Repo
+		var innerStat func(context.Context, string) (store.ObjectInfo, error)
+		eng, repo, orphanSHA := seedOrphan(t, nil)
+		st := repo.Store().(*zeroModTimeTestStore)
+		innerStat = st.Store.Stat
+		st.statOverride = func(ctx context.Context, key string) (store.ObjectInfo, error) {
+			info, err := innerStat(ctx, key)
+			if err != nil {
+				return info, err
+			}
+			if strings.HasPrefix(key, "blobs/") {
+				info.ModTime = time.Time{}
+			}
+			return info, nil
+		}
+
+		// With grace > 0 (default or explicit), zero ModTime from both List and Stat must protect the blob.
+		gcRes, err := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow: 1 * time.Hour,
+			Now:         baseNow.Add(48 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("GC(grace=1h): %v", err)
+		}
+		if len(gcRes.DeletedBlobs) != 0 || !slices.Contains(gcRes.SkippedGrace, orphanSHA) {
+			t.Fatalf("GC(grace=1h) = %+v, want orphan %s in SkippedGrace and 0 DeletedBlobs", gcRes, orphanSHA)
+		}
+		if ok, _ := repo.HasBlob(ctx, orphanSHA); !ok {
+			t.Fatal("orphan blob with zero ModTime was deleted while grace > 0")
+		}
+
+		// Explicit --grace 0 (GraceWindow < 0 -> grace == 0) deletes zero-ModTime blobs.
+		gcZero, err := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow: -1,
+			Now:         baseNow,
+		})
+		if err != nil {
+			t.Fatalf("GC(grace=0): %v", err)
+		}
+		if !slices.Equal(gcZero.DeletedBlobs, []string{orphanSHA}) {
+			t.Fatalf("GC(grace=0) DeletedBlobs = %v, want [%s]", gcZero.DeletedBlobs, orphanSHA)
+		}
+		if ok, _ := repo.HasBlob(ctx, orphanSHA); ok {
+			t.Fatal("orphan blob still exists after explicit zero grace GC")
+		}
+	})
+
+	t.Run("ListZeroModTimeFallsBackToStatOldModTimeAndDeletes", func(t *testing.T) {
+		eng, repo, orphanSHA := seedOrphan(t, nil)
+		st := repo.Store().(*zeroModTimeTestStore)
+		st.statOverride = func(ctx context.Context, key string) (store.ObjectInfo, error) {
+			info, err := st.Store.Stat(ctx, key)
+			if err != nil {
+				return info, err
+			}
+			if strings.HasPrefix(key, "blobs/") {
+				info.ModTime = baseNow.Add(-2 * time.Hour)
+			}
+			return info, nil
+		}
+
+		gcRes, err := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow: 1 * time.Hour,
+			Now:         baseNow,
+		})
+		if err != nil {
+			t.Fatalf("GC with Stat fallback: %v", err)
+		}
+		if !slices.Equal(gcRes.DeletedBlobs, []string{orphanSHA}) {
+			t.Fatalf("GC DeletedBlobs = %v, want [%s]", gcRes.DeletedBlobs, orphanSHA)
+		}
+		if ok, _ := repo.HasBlob(ctx, orphanSHA); ok {
+			t.Fatal("orphan blob past grace via Stat fallback was not deleted")
+		}
+	})
+
+	t.Run("ListZeroModTimeStatErrorProtectsBlob", func(t *testing.T) {
+		eng, repo, orphanSHA := seedOrphan(t, nil)
+		st := repo.Store().(*zeroModTimeTestStore)
+		st.statOverride = func(ctx context.Context, key string) (store.ObjectInfo, error) {
+			if strings.HasPrefix(key, "blobs/") {
+				return store.ObjectInfo{}, errors.New("transient backend timeout")
+			}
+			return st.Store.Stat(ctx, key)
+		}
+
+		gcRes, err := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow: 1 * time.Hour,
+			Now:         baseNow.Add(48 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("GC on Stat error: %v", err)
+		}
+		if len(gcRes.DeletedBlobs) != 0 || !slices.Contains(gcRes.SkippedGrace, orphanSHA) {
+			t.Fatalf("GC on Stat error = %+v, want SkippedGrace=[%s] and 0 DeletedBlobs", gcRes, orphanSHA)
+		}
+		// Restore normal stat to verify blob still exists on disk.
+		st.statOverride = nil
+		if ok, _ := repo.HasBlob(ctx, orphanSHA); !ok {
+			t.Fatal("orphan blob was deleted despite Stat error")
+		}
+	})
+
+	t.Run("ListZeroModTimeFallsBackToStatRecentModTimeProtects", func(t *testing.T) {
+		eng, repo, orphanSHA := seedOrphan(t, nil)
+		st := repo.Store().(*zeroModTimeTestStore)
+		st.statOverride = func(ctx context.Context, key string) (store.ObjectInfo, error) {
+			info, err := st.Store.Stat(ctx, key)
+			if err != nil {
+				return info, err
+			}
+			if strings.HasPrefix(key, "blobs/") {
+				info.ModTime = baseNow.Add(-10 * time.Minute)
+			}
+			return info, nil
+		}
+
+		gcRes, err := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow: 1 * time.Hour,
+			Now:         baseNow,
+		})
+		if err != nil {
+			t.Fatalf("GC with recent Stat fallback: %v", err)
+		}
+		if len(gcRes.DeletedBlobs) != 0 || !slices.Contains(gcRes.SkippedGrace, orphanSHA) {
+			t.Fatalf("GC with recent Stat fallback = %+v, want SkippedGrace=[%s] and 0 DeletedBlobs", gcRes, orphanSHA)
+		}
+		if ok, _ := repo.HasBlob(ctx, orphanSHA); !ok {
+			t.Fatal("orphan blob within grace via Stat fallback was deleted")
+		}
+	})
+}

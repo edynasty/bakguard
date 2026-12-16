@@ -1676,4 +1676,141 @@ func TestServerRound1CriticalAndImportantFixes(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("HostPrefixPaginationBeforeLimit", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		baseTime := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		postSnap := func(id, hostID string, offset time.Duration) {
+			t.Helper()
+			m := cas.ManifestV1{
+				SchemaVersion:  1,
+				SnapshotID:     id,
+				CreatedAt:      baseTime.Add(offset),
+				HostID:         hostID,
+				SourcePath:     "/work/" + id,
+				SourceType:     "file",
+				RetentionClass: cas.RetentionWorking,
+				ContentHash:    "sha256:" + strings.Repeat("c", 64),
+				TotalSize:      1,
+				FileCount:      1,
+			}
+			b, _ := json.Marshal(m)
+			resp, raw := doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, b, "application/json")
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("POST snapshot %s = %d (%s)", id, resp.StatusCode, raw)
+			}
+		}
+
+		// 2 older snapshots for host-a, followed by 5 newer snapshots for host-other.
+		postSnap("01HOSTLIMIT0000000000000A1", "host-a-1", 1*time.Minute)
+		postSnap("01HOSTLIMIT0000000000000A2", "host-a-2", 2*time.Minute)
+		for i := 1; i <= 5; i++ {
+			postSnap(fmt.Sprintf("01HOSTLIMIT0000000000000O%d", i), "host-other", time.Duration(10+i)*time.Minute)
+		}
+
+		resp, raw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/snapshots?limit=2", hostATok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /snapshots?limit=2 = %d (%s)", resp.StatusCode, raw)
+		}
+		var listRes struct {
+			Snapshots []catalog.SnapshotSummary `json:"snapshots"`
+		}
+		if err := json.Unmarshal(raw, &listRes); err != nil {
+			t.Fatalf("decode /snapshots response: %v", err)
+		}
+		if len(listRes.Snapshots) != 2 ||
+			listRes.Snapshots[0].SnapshotID != "01HOSTLIMIT0000000000000A2" ||
+			listRes.Snapshots[1].SnapshotID != "01HOSTLIMIT0000000000000A1" {
+			t.Fatalf("hostA GET /snapshots?limit=2 = %+v, want [A2, A1]", listRes.Snapshots)
+		}
+	})
+
+	t.Run("ServerConfigValidationErrors", func(t *testing.T) {
+		dek1, _, err := crypto.GenerateDEK()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dek2, _, err := crypto.GenerateDEK()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyDir := t.TempDir()
+		key1Path := filepath.Join(keyDir, "key1.key")
+		key2Path := filepath.Join(keyDir, "key2.key")
+		if err := crypto.SaveKeyFile(key1Path, dek1); err != nil {
+			t.Fatal(err)
+		}
+		if err := crypto.SaveKeyFile(key2Path, dek2); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. RepoKeyFile and AtRestKeyFile are mutually exclusive.
+		if srv, err := server.New(server.Config{
+			DataDir:       t.TempDir(),
+			RepoKeyFile:   key1Path,
+			AtRestKeyFile: key2Path,
+			Tokens:        rules,
+		}); err == nil {
+			_ = srv.Close()
+			t.Fatal("server.New with both RepoKeyFile and AtRestKeyFile succeeded, want error")
+		}
+
+		// 2. AtRestKeyFile on existing encrypted repo with mismatched key_id must fail fast (never fall back to opaque-relay).
+		encDir := t.TempDir()
+		stEnc, err := local.New("enc", "local", encDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cas.InitRepo(ctx, stEnc, cas.InitOptions{Encrypt: true, DEK: dek1}); err != nil {
+			t.Fatal(err)
+		}
+		if srv, err := server.New(server.Config{
+			DataDir:       encDir,
+			AtRestKeyFile: key2Path,
+			Tokens:        rules,
+		}); err == nil {
+			_ = srv.Close()
+			t.Fatal("server.New with mismatched AtRestKeyFile succeeded (fell back to opaque-relay), want error")
+		}
+
+		// 3a. RepoKeyFile on uninitialized/empty directory must fail fast without creating repo.json.
+		emptyDir := t.TempDir()
+		if srv, err := server.New(server.Config{
+			DataDir:     emptyDir,
+			RepoKeyFile: key1Path,
+			Tokens:      rules,
+		}); err == nil {
+			_ = srv.Close()
+			t.Fatal("server.New with RepoKeyFile on uninitialized dir succeeded, want error")
+		}
+		if _, statErr := os.Stat(filepath.Join(emptyDir, cas.RepoConfigKey)); !os.IsNotExist(statErr) {
+			t.Fatalf("server.New initialized repo.json despite RepoKeyFile error (stat err=%v)", statErr)
+		}
+
+		// 3b. RepoKeyFile on existing unencrypted directory must fail fast.
+		plainDir := t.TempDir()
+		stPlain, err := local.New("plain", "local", plainDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cas.InitRepo(ctx, stPlain, cas.InitOptions{Encrypt: false}); err != nil {
+			t.Fatal(err)
+		}
+		if srv, err := server.New(server.Config{
+			DataDir:     plainDir,
+			RepoKeyFile: key1Path,
+			Tokens:      rules,
+		}); err == nil {
+			_ = srv.Close()
+			t.Fatal("server.New with RepoKeyFile on unencrypted dir succeeded, want error")
+		}
+	})
 }

@@ -279,3 +279,58 @@ func TestCatalogFTS5SearchAndRemoteOnly(t *testing.T) {
 		t.Fatalf("FTS5 after delete = (%+v, %v), want empty", afterDel, err)
 	}
 }
+
+func TestCatalogFindHostPrefixEscapingAndLimit(t *testing.T) {
+	cat, err := catalog.Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatalf("catalog.Open: %v", err)
+	}
+	defer func() { _ = cat.Close() }()
+
+	baseTime := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	upsert := func(id, hostID string, offset time.Duration) {
+		t.Helper()
+		m := &cas.ManifestV1{
+			SchemaVersion:  cas.SchemaVersion,
+			SnapshotID:     id,
+			CreatedAt:      baseTime.Add(offset),
+			HostID:         hostID,
+			SourcePath:     "/work/" + hostID,
+			SourceType:     "file",
+			RetentionClass: cas.RetentionWorking,
+			ContentHash:    "sha256:" + strings.Repeat("a", 64),
+			TotalSize:      10,
+			FileCount:      1,
+		}
+		if err := cat.UpsertSnapshot(m, true); err != nil {
+			t.Fatalf("UpsertSnapshot(%s): %v", id, err)
+		}
+	}
+
+	// Literal '_', '%', and '\' in host_id plus case differences and newer non-matching hosts.
+	upsert("01HOSTPREFIX00000000000001", `host_a%1`, 1*time.Minute)
+	upsert("01HOSTPREFIX00000000000002", `host_a%2`, 2*time.Minute)
+	upsert("01HOSTPREFIX00000000000003", `hostXa%1`, 3*time.Minute)  // '_' must not match 'X'
+	upsert("01HOSTPREFIX00000000000004", `host_aXYZ`, 4*time.Minute) // '%' must not match "XYZ"
+	upsert("01HOSTPREFIX00000000000005", `HOST_A%1`, 5*time.Minute)  // case-sensitive like allowsHost
+	upsert("01HOSTPREFIX00000000000006", `host\a-1`, 6*time.Minute)
+	upsert("01HOSTPREFIX00000000000007", `hosta-1`, 7*time.Minute) // '\' must be literal
+	upsert("01HOSTPREFIX00000000000008", `host-other-1`, 8*time.Minute)
+	upsert("01HOSTPREFIX00000000000009", `host-other-2`, 9*time.Minute)
+
+	res, err := cat.Find(catalog.FindQuery{HostPrefix: `host_a%`, Limit: 2})
+	if err != nil {
+		t.Fatalf("Find(HostPrefix=%q): %v", `host_a%`, err)
+	}
+	if len(res) != 2 || res[0].SnapshotID != "01HOSTPREFIX00000000000002" || res[1].SnapshotID != "01HOSTPREFIX00000000000001" {
+		t.Fatalf("Find(HostPrefix=%q, Limit=2) = %+v, want [02, 01]", `host_a%`, res)
+	}
+
+	resSlash, err := cat.Find(catalog.FindQuery{HostPrefix: `host\a`, Limit: 5})
+	if err != nil {
+		t.Fatalf("Find(HostPrefix=%q): %v", `host\a`, err)
+	}
+	if len(resSlash) != 1 || resSlash[0].SnapshotID != "01HOSTPREFIX00000000000006" {
+		t.Fatalf("Find(HostPrefix=%q) = %+v, want [06]", `host\a`, resSlash)
+	}
+}

@@ -57,6 +57,7 @@ type FindQuery struct {
 	PathGlob       string
 	Project        string
 	HostID         string
+	HostPrefix     string
 	Actor          string
 	Tag            string
 	RetentionClass cas.RetentionClass
@@ -387,6 +388,10 @@ func (c *Catalog) Find(q FindQuery) ([]SnapshotSummary, error) {
 	if q.HostID != "" {
 		where = append(where, `s.host_id = ?`)
 		args = append(args, q.HostID)
+	}
+	if q.HostPrefix != "" {
+		where = append(where, `s.host_id LIKE ? ESCAPE '\' AND s.host_id GLOB ?`)
+		args = append(args, escapeSQLiteLike(q.HostPrefix)+"%", escapeSQLiteGlob(q.HostPrefix)+"*")
 	}
 	if q.Actor != "" {
 		where = append(where, `s.actor = ?`)
@@ -796,6 +801,21 @@ func sanitizeFTS5Query(raw string) string {
 		quoted = append(quoted, tok)
 	}
 	return strings.Join(quoted, " ")
+}
+
+func escapeSQLiteLike(prefix string) string {
+	var b strings.Builder
+	b.Grow(len(prefix))
+	for i := 0; i < len(prefix); i++ {
+		switch prefix[i] {
+		case '\\', '%', '_':
+			b.WriteByte('\\')
+			b.WriteByte(prefix[i])
+		default:
+			b.WriteByte(prefix[i])
+		}
+	}
+	return b.String()
 }
 
 func escapeSQLiteGlob(prefix string) string {

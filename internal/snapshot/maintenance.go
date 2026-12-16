@@ -366,9 +366,26 @@ func (e *Engine) GC(ctx context.Context, opts GCOptions) (*GCResult, error) {
 			continue
 		}
 
-		if grace > 0 && !obj.ModTime.IsZero() && now.Sub(obj.ModTime) < grace {
-			res.SkippedGrace = append(res.SkippedGrace, shaHex)
-			continue
+		if grace > 0 {
+			modTime := obj.ModTime
+			if modTime.IsZero() {
+				statInfo, statErr := e.Repo.Store().Stat(ctx, obj.Key)
+				if statErr != nil {
+					if errors.Is(statErr, store.ErrNotFound) {
+						continue
+					}
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					res.SkippedGrace = append(res.SkippedGrace, shaHex)
+					continue
+				}
+				modTime = statInfo.ModTime
+			}
+			if modTime.IsZero() || now.Sub(modTime) < grace {
+				res.SkippedGrace = append(res.SkippedGrace, shaHex)
+				continue
+			}
 		}
 
 		if !opts.DryRun {

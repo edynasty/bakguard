@@ -78,10 +78,27 @@ func TestICloudStoreHydratesEvictedStub(t *testing.T) {
 				if stubPath != stubFull {
 					return errors.New("unexpected stub path: " + stubPath)
 				}
-				// Materialize real file slightly after hydrator starts to exercise polling too.
+				// Materialize real file atomically via sibling temp file after hydrator starts to exercise polling too.
 				go func() {
 					time.Sleep(15 * time.Millisecond)
-					_ = os.WriteFile(realFull, realData, 0o600)
+					tmp, tmpErr := os.CreateTemp(filepath.Dir(realFull), ".bakguard-tmp-hydrate-*")
+					if tmpErr != nil {
+						return
+					}
+					tmpPath := tmp.Name()
+					if _, writeErr := tmp.Write(realData); writeErr != nil {
+						_ = tmp.Close()
+						_ = os.Remove(tmpPath)
+						return
+					}
+					if closeErr := tmp.Close(); closeErr != nil {
+						_ = os.Remove(tmpPath)
+						return
+					}
+					if renameErr := os.Rename(tmpPath, realFull); renameErr != nil {
+						_ = os.Remove(tmpPath)
+						return
+					}
 					_ = os.Remove(stubFull)
 				}()
 				return nil

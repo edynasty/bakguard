@@ -474,7 +474,7 @@ func (s *APIStore) Stat(ctx context.Context, key string) (store.ObjectInfo, erro
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&item); err != nil {
 		return store.ObjectInfo{}, fmt.Errorf("onedrive store: decode stat %q: %w", key, err)
 	}
-	if item.Folder != nil && item.File == nil {
+	if hasJSONObject(item.Folder) && !hasJSONObject(item.File) {
 		return store.ObjectInfo{}, fmt.Errorf("%w: %s", store.ErrNotFound, key)
 	}
 	return s.toObjectInfo(key, item), nil
@@ -525,7 +525,7 @@ func (s *APIStore) List(ctx context.Context, prefix string) ([]store.ObjectInfo,
 			if curRel != "" {
 				relKey = curRel + "/" + child.Name
 			}
-			if child.Folder != nil {
+			if hasJSONObject(child.Folder) && !hasJSONObject(child.File) {
 				if local.DirMayMatchPrefix(relKey, prefix) && !visited[relKey] {
 					queue = append(queue, relKey)
 				}
@@ -585,11 +585,11 @@ func (s *APIStore) listDirChildren(ctx context.Context, relDir string) ([]graphD
 		all = append(all, page.Value...)
 		next := strings.TrimSpace(page.NextLink)
 		if next != "" {
-			if baseParsed, err := url.Parse(curURL); err == nil {
-				if resolved, err := baseParsed.Parse(next); err == nil {
-					next = resolved.String()
-				}
+			validated, err := resolveNextLinkURL(s.baseURL, curURL, next)
+			if err != nil {
+				return nil, err
 			}
+			next = validated
 		}
 		nextURL = next
 	}
@@ -957,6 +957,56 @@ func parseNextExpectedRangeStart(rangeStr string) (int64, bool) {
 		return -1, false
 	}
 	return start, true
+}
+
+func hasJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	return trimmed[0] == '{'
+}
+
+func resolveNextLinkURL(baseURL, curURL, rawNext string) (string, error) {
+	baseU, err := url.Parse(baseURL)
+	if err != nil {
+		return "", fmt.Errorf("parse base url: %w", err)
+	}
+	curU, err := url.Parse(curURL)
+	if err != nil {
+		return "", fmt.Errorf("parse current url: %w", err)
+	}
+	resolved, err := curU.Parse(rawNext)
+	if err != nil {
+		return "", fmt.Errorf("invalid @odata.nextLink: %w", err)
+	}
+	if resolved.User != nil {
+		return "", errors.New("@odata.nextLink must not contain userinfo")
+	}
+	baseScheme := strings.ToLower(baseU.Scheme)
+	nextScheme := strings.ToLower(resolved.Scheme)
+	if (nextScheme != "http" && nextScheme != "https") || resolved.Host == "" {
+		return "", fmt.Errorf("invalid @odata.nextLink scheme or host: %s", stripURLQueryAndUser(resolved.String()))
+	}
+	if baseScheme == "https" && nextScheme != "https" {
+		return "", fmt.Errorf("@odata.nextLink scheme %q cannot downgrade from %q", nextScheme, baseScheme)
+	}
+	if nextScheme != baseScheme || !strings.EqualFold(canonicalOriginHost(resolved), canonicalOriginHost(baseU)) {
+		return "", fmt.Errorf("@odata.nextLink origin %s://%s does not match %s://%s", nextScheme, resolved.Host, baseScheme, baseU.Host)
+	}
+	return resolved.String(), nil
+}
+
+func canonicalOriginHost(u *url.URL) string {
+	host := strings.ToLower(u.Host)
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return strings.TrimSuffix(host, ":443")
+	case "http":
+		return strings.TrimSuffix(host, ":80")
+	default:
+		return host
+	}
 }
 
 func readExactBytes(r io.Reader, size int64) ([]byte, error) {

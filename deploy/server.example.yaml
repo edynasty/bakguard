@@ -23,7 +23,7 @@ gc_grace_window: "1h"
 # tls_key_file: "/etc/bakguard/credentials/server.key"
 
 # Optional Mode 2 at-rest encryption for fresh server-managed repositories.
-# Generate a 32-byte keyfile: head -c 32 /dev/urandom > credentials/at-rest.key && chmod 600 credentials/at-rest.key
+# Generate a 32-byte hex keyfile: openssl rand -hex 32 > credentials/at-rest.key && chmod 600 credentials/at-rest.key
 # at_rest_keyfile: "/etc/bakguard/credentials/at-rest.key"
 
 # Optional Mode 1 E2E decryption keyfile so the server can run in "indexed" mode

@@ -68,6 +68,9 @@ func New(cfg Config) (*Server, error) {
 			return nil, errors.New("server: tls_cert_file and tls_key_file must both be set")
 		}
 	}
+	if cfg.RepoKeyFile != "" && cfg.AtRestKeyFile != "" {
+		return nil, errors.New("server: repo_keyfile and at_rest_keyfile are mutually exclusive")
+	}
 
 	compiledTokens, err := compileTokenRules(cfg.Tokens)
 	if err != nil {
@@ -90,6 +93,9 @@ func New(cfg Config) (*Server, error) {
 	repoCfg, err := cas.ReadRepoConfig(ctx, st)
 	switch {
 	case errors.Is(err, cas.ErrRepoNotInitialized):
+		if cfg.RepoKeyFile != "" {
+			return nil, errors.New("server: repo_keyfile cannot be used on an uninitialized directory (initialize a Mode 1 encrypted repository first, or use at_rest_keyfile for Mode 2 at-rest encryption)")
+		}
 		// Fresh Mode 2 repository: plain wire semantics, optional at-rest encryption.
 		if cfg.AtRestKeyFile != "" {
 			dek, loadErr := crypto.LoadKeyFile(cfg.AtRestKeyFile)
@@ -119,16 +125,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, errors.New("server: cannot enable at_rest_keyfile on an existing unencrypted repository")
 		}
 		if cfg.RepoKeyFile != "" {
-			dek, loadErr := crypto.LoadKeyFile(cfg.RepoKeyFile)
-			if loadErr != nil {
-				return nil, fmt.Errorf("server: load repo_keyfile: %w", loadErr)
-			}
-			repo, err = cas.OpenRepo(ctx, st, dek)
-			clear(dek)
-			if err != nil {
-				return nil, fmt.Errorf("server: open unencrypted repo: %w", err)
-			}
-			return nil, errors.New("server: unexpected success opening unencrypted repo with repo_keyfile")
+			return nil, errors.New("server: cannot use repo_keyfile on an existing unencrypted repository")
 		}
 		repo, err = cas.OpenRepo(ctx, st, nil)
 		if err != nil {
@@ -158,22 +155,19 @@ func New(cfg Config) (*Server, error) {
 			if loadErr != nil {
 				return nil, fmt.Errorf("server: load at_rest_keyfile: %w", loadErr)
 			}
-			matchesKey := repoCfg.Encryption.KeyID == "" || crypto.KeyID(dek) == repoCfg.Encryption.KeyID
-			if matchesKey {
-				repo, err = cas.OpenRepo(ctx, st, dek)
+			if repoCfg.Encryption.KeyID != "" && crypto.KeyID(dek) != repoCfg.Encryption.KeyID {
+				gotID := crypto.KeyID(dek)
 				clear(dek)
-				if err != nil {
-					return nil, fmt.Errorf("server: open repo with at_rest_keyfile: %w", err)
-				}
-				indexed = true
-				wirePlain = true
-				mode = "indexed"
-			} else {
-				clear(dek)
-				indexed = false
-				wirePlain = false
-				mode = "opaque-relay"
+				return nil, fmt.Errorf("server: at_rest_keyfile key_id %s does not match repository key_id %s: %w", gotID, repoCfg.Encryption.KeyID, cas.ErrKeyMismatch)
 			}
+			repo, err = cas.OpenRepo(ctx, st, dek)
+			clear(dek)
+			if err != nil {
+				return nil, fmt.Errorf("server: open repo with at_rest_keyfile: %w", err)
+			}
+			indexed = true
+			wirePlain = true
+			mode = "indexed"
 		} else {
 			indexed = false
 			wirePlain = false

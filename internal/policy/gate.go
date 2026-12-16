@@ -137,6 +137,18 @@ func checkSinglePath(absPath string, info os.FileInfo, lookup UnexpiredLookup, n
 		}
 	}
 
+	if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+		return &CheckResult{
+			Path:               absPath,
+			Verdict:            VerdictSkip,
+			ExitCode:           VerdictSkip.ExitCode(),
+			Reason:             fmt.Sprintf("Skipping non-regular filesystem entry (%s)", info.Mode().Type()),
+			Git:                gitMeta,
+			Sensitive:          sensitive,
+			SensitivityReasons: sensReasons,
+		}, nil
+	}
+
 	contentHash, err := ComputeContentHash(absPath, nil)
 	if err != nil {
 		return nil, err
@@ -198,6 +210,9 @@ func checkDirectory(absPath string, lookup UnexpiredLookup, now time.Time) (*Che
 		info, err := d.Info()
 		if err != nil {
 			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+			return nil
 		}
 		rel, err := filepath.Rel(absPath, p)
 		if err != nil {
@@ -374,8 +389,17 @@ func shortSHA(commit string) string {
 	return commit
 }
 
-// ComputeFileContentHash computes the canonical "sha256:<hex>" digest for a regular file.
+// ComputeFileContentHash computes the canonical "sha256:<hex>" digest for a regular file,
+// or a deterministic mode/type digest for non-regular entries without opening them.
 func ComputeFileContentHash(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("stat %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		sum := sha256.Sum256([]byte("nonregular:" + info.Mode().Type().String()))
+		return "sha256:" + hex.EncodeToString(sum[:]), nil
+	}
 	hexDigest, err := hashFileSHA256Hex(path)
 	if err != nil {
 		return "", err
@@ -435,7 +459,11 @@ func ComputeContentHash(path string, excludes []string) (string, error) {
 			return err
 		}
 		slashRel := filepath.ToSlash(rel)
-		if d.Type()&os.ModeSymlink != 0 {
+		fInfo, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if fInfo.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(p)
 			if err != nil {
 				return err
@@ -445,6 +473,9 @@ func ComputeContentHash(path string, excludes []string) (string, error) {
 				IsSymlink:     true,
 				SymlinkTarget: target,
 			})
+			return nil
+		}
+		if !fInfo.Mode().IsRegular() {
 			return nil
 		}
 		hexDigest, err := hashFileSHA256Hex(p)
