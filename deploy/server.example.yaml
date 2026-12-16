@@ -1,0 +1,59 @@
+# BakGuard AIO Server configuration template.
+# Copy to deploy/server.yaml (alongside docker-compose.yml) or /etc/bakguard/server.yaml (systemd).
+#
+# In Docker, listen_addr should bind 0.0.0.0:8787 inside the container while
+# docker-compose.yml restricts host exposure via ${BAKGUARD_BIND:-127.0.0.1}:8787:8787.
+# For bare-metal systemd without a reverse proxy, bind 127.0.0.1:8787.
+listen_addr: "0.0.0.0:8787"
+
+# CAS repository root (can point to an existing AIO directory for zero-migration upgrade).
+data_dir: "/data"
+
+# SQLite FTS5 catalog index path (defaults to <data_dir>/server-index.db when omitted).
+index_db: "/data/server-index.db"
+
+# Maximum uncompressed blob size accepted by the server (default: 1 GiB).
+max_file_size: 1073741824
+
+# Grace window before unreferenced blobs are removed by server GC (default: 1h).
+gc_grace_window: "1h"
+
+# Optional native TLS (recommended if not terminating TLS in Caddy/Traefik/Tailscale Serve).
+# tls_cert_file: "/etc/bakguard/credentials/server.crt"
+# tls_key_file: "/etc/bakguard/credentials/server.key"
+
+# Optional Mode 2 at-rest encryption for fresh server-managed repositories.
+# Generate a 32-byte keyfile: head -c 32 /dev/urandom > credentials/at-rest.key && chmod 600 credentials/at-rest.key
+# at_rest_keyfile: "/etc/bakguard/credentials/at-rest.key"
+
+# Optional Mode 1 E2E decryption keyfile so the server can run in "indexed" mode
+# over an existing client-encrypted AIO directory. If omitted on a Mode 1 directory,
+# the server automatically starts in zero-knowledge "opaque-relay" mode.
+# repo_keyfile: "/etc/bakguard/credentials/aio.key"
+
+# Generate token hashes with:
+#   bakguard server token create --name laptop --scopes read,write --host-prefix macbook-
+tokens:
+  - name: "replace-with-token-name"
+    token_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+    scopes:
+      - "read"
+      - "write"
+    # Optional: restrict writes/deletes to manifests under host_id prefix
+    # host_prefix: "macbook-"
+
+# Optional server-to-cloud periodic offload (strictly requires remote.encrypt: true).
+# offload:
+#   - name: "b2-offload"
+#     interval: "15m"
+#     remote:
+#       name: "b2-offload"
+#       type: "s3"
+#       endpoint: "https://s3.us-west-004.backblazeb2.com"
+#       bucket: "my-bakguard-offload"
+#       region: "us-west-004"
+#       prefix: "aio-offload"
+#       username: "your-key-id"
+#       password_env: "AWS_SECRET_ACCESS_KEY"
+#       encrypt: true
+#       key_file: "/etc/bakguard/credentials/offload.key"
