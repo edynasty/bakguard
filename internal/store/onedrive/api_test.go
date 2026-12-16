@@ -1275,3 +1275,184 @@ func TestOneDriveAPIStoreContractAndChunkedUpload(t *testing.T) {
 		}
 	})
 }
+
+func TestOneDriveTransportErrorRedactsPreAuthURLs(t *testing.T) {
+	const (
+		tokVal        = "valid-od-token"
+		sasSecret     = "super-secret-sas-token"
+		sasSig        = "super-secret-sas-sig"
+		dlTokenSecret = "super-secret-dl-tempauth"
+		dlSigSecret   = "super-secret-dl-sig"
+	)
+
+	tokenFile := filepath.Join(t.TempDir(), "token.json")
+	if err := onedrive.SaveToken(tokenFile, &onedrive.Token{
+		AccessToken:  tokVal,
+		RefreshToken: "rt",
+		TokenType:    "Bearer",
+		Expiry:       time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("sendSessionChunk_transport_error", func(t *testing.T) {
+		uploadURL := "https://upload.example.invalid/sessions/abc?tempauth=" + sasSecret + "&sig=" + sasSig
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/createUploadSession") {
+					return jsonHTTPResp(http.StatusOK, map[string]any{
+						"uploadUrl": uploadURL,
+					}), nil
+				}
+				if r.URL.Host == "upload.example.invalid" {
+					// Return transport error (wrapped by http.Client.Do in *url.Error)
+					// plus echo the full uploadURL inside the underlying error to verify full redaction.
+					return nil, fmt.Errorf("tls handshake EOF talking to %s", uploadURL)
+				}
+				return jsonHTTPResp(http.StatusNotFound, map[string]any{"error": "unexpected"}), nil
+			}),
+		}
+
+		st, err := onedrive.NewAPIStore("od-sas-err", onedrive.APIConfig{
+			OAuth: onedrive.OAuthConfig{
+				ClientID:  "cid",
+				TokenFile: tokenFile,
+			},
+			BaseURL:               "https://graph.example.invalid/v1.0",
+			SimpleUploadThreshold: 1024,
+			ChunkSize:             onedrive.UploadChunkUnit,
+			HTTPClient:            client,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		payload := bytes.Repeat([]byte("A"), 2048)
+		err = st.Put(context.Background(), "blobs/sas-fail.bin", bytes.NewReader(payload), int64(len(payload)))
+		if err == nil {
+			t.Fatal("expected Put error on upload session transport failure")
+		}
+		for _, leak := range []string{sasSecret, sasSig, "tempauth=", "sig="} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("Put error leaked %q: %v", leak, err)
+			}
+		}
+	})
+
+	t.Run("redirected_get_transport_error", func(t *testing.T) {
+		dlURL := "https://preauth.example.invalid/content/123?tempauth=" + dlTokenSecret + "&sig=" + dlSigSecret
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, ":/content") {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": []string{dlURL}},
+						Body:       http.NoBody,
+						Request:    r,
+					}, nil
+				}
+				if r.URL.Host == "preauth.example.invalid" {
+					return nil, errors.New("connection reset by peer")
+				}
+				return jsonHTTPResp(http.StatusNotFound, map[string]any{"error": "unexpected"}), nil
+			}),
+		}
+
+		st, err := onedrive.NewAPIStore("od-dl-err", onedrive.APIConfig{
+			OAuth: onedrive.OAuthConfig{
+				ClientID:  "cid",
+				TokenFile: tokenFile,
+			},
+			BaseURL:    "https://graph.example.invalid/v1.0",
+			HTTPClient: client,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rc, err := st.Get(context.Background(), "blobs/dl-fail.bin")
+		if err == nil {
+			_ = rc.Close()
+			t.Fatal("expected Get error on redirected download transport failure")
+		}
+		for _, leak := range []string{dlTokenSecret, dlSigSecret, "tempauth=", "sig="} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("Get error leaked %q: %v", leak, err)
+			}
+		}
+	})
+}
+
+func TestOneDriveInvalidNextExpectedRanges(t *testing.T) {
+	const tokVal = "valid-od-token"
+	tokenFile := filepath.Join(t.TempDir(), "token.json")
+	if err := onedrive.SaveToken(tokenFile, &onedrive.Token{
+		AccessToken:  tokVal,
+		RefreshToken: "rt",
+		TokenType:    "Bearer",
+		Expiry:       time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name               string
+		nextExpectedRanges []string
+	}{
+		{
+			name:               "zero_progress",
+			nextExpectedRanges: []string{"0-399999"},
+		},
+		{
+			name:               "out_of_range",
+			nextExpectedRanges: []string{"350000-399999"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunkCalls atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, ":/createUploadSession") && r.Method == http.MethodPost:
+					writeGraphJSON(w, http.StatusOK, map[string]any{
+						"uploadUrl": "http://" + r.Host + "/upload-session/sess-bad-range",
+					})
+				case r.URL.Path == "/upload-session/sess-bad-range" && r.Method == http.MethodPut:
+					n := chunkCalls.Add(1)
+					if n == 1 {
+						writeGraphJSON(w, http.StatusAccepted, map[string]any{
+							"nextExpectedRanges": tc.nextExpectedRanges,
+						})
+						return
+					}
+					// If client wrongly ignored the invalid range and sent chunk 2, fail explicitly.
+					writeGraphJSON(w, http.StatusCreated, map[string]any{"id": "should-not-complete"})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			st, err := onedrive.NewAPIStore("od-range-"+tc.name, onedrive.APIConfig{
+				OAuth: onedrive.OAuthConfig{
+					ClientID:  "cid",
+					TokenFile: tokenFile,
+				},
+				BaseURL:               srv.URL + "/v1.0",
+				SimpleUploadThreshold: 1024,
+				ChunkSize:             onedrive.UploadChunkUnit, // 327680 bytes
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			payload := bytes.Repeat([]byte("R"), 400000) // > 327680 so chunk 1 expects 202
+			err = st.Put(context.Background(), "blobs/"+tc.name+".bin", bytes.NewReader(payload), int64(len(payload)))
+			if err == nil {
+				t.Fatalf("Put(%s) unexpectedly succeeded despite invalid nextExpectedRanges %v (chunkCalls=%d)", tc.name, tc.nextExpectedRanges, chunkCalls.Load())
+			}
+			if chunkCalls.Load() != 1 {
+				t.Fatalf("Put(%s) chunkCalls = %d, want 1 (must abort immediately on invalid nextExpectedRanges)", tc.name, chunkCalls.Load())
+			}
+		})
+	}
+}

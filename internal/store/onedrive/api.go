@@ -315,7 +315,7 @@ func (s *APIStore) createUploadSession(ctx context.Context, key string) (string,
 		}
 	}
 	if _, err := validateHTTPURL(uploadURL, "uploadUrl"); err != nil {
-		return "", fmt.Errorf("onedrive store: invalid uploadUrl for %q: %w", key, err)
+		return "", fmt.Errorf("onedrive store: invalid uploadUrl for %q: %s", key, redactText(err.Error(), uploadURL))
 	}
 	return uploadURL, nil
 }
@@ -357,10 +357,13 @@ func (s *APIStore) uploadSessionChunks(ctx context.Context, key, uploadURL strin
 				return fmt.Errorf("onedrive store: upload session %q did not complete on final chunk", key)
 			}
 
-			if nextStart > curStart && nextStart <= offset+toRead {
-				pos = int(nextStart - offset)
-			} else {
+			switch {
+			case nextStart < 0:
 				pos = int(toRead)
+			case nextStart <= curStart || nextStart > offset+toRead:
+				return fmt.Errorf("onedrive store: invalid upload session nextExpectedRanges start %d for chunk [%d-%d]", nextStart, curStart, curEnd)
+			default:
+				pos = int(nextStart - offset)
 			}
 		}
 		offset += toRead
@@ -372,14 +375,14 @@ func (s *APIStore) sendSessionChunk(ctx context.Context, key, uploadURL string, 
 	// Pre-authenticated uploadUrl MUST NOT carry the Graph Authorization header.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(chunk))
 	if err != nil {
-		return false, -1, fmt.Errorf("onedrive store: build chunk request %q: %w", key, err)
+		return false, -1, fmt.Errorf("onedrive store: build chunk request %q: %w", key, s.redactErr(err, "", uploadURL))
 	}
 	req.Header.Set("Content-Range", contentRange)
 	req.ContentLength = int64(len(chunk))
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return false, -1, fmt.Errorf("onedrive store: upload chunk %q: %s", key, s.redactString(err.Error(), ""))
+		return false, -1, fmt.Errorf("onedrive store: upload chunk %q: %w", key, s.redactErr(err, "", uploadURL))
 	}
 	defer drainAndClose(resp.Body)
 
@@ -397,7 +400,7 @@ func (s *APIStore) sendSessionChunk(ctx context.Context, key, uploadURL string, 
 		}
 		return false, -1, nil
 	}
-	return false, -1, s.statusError("upload chunk", key, resp, "")
+	return false, -1, s.statusError("upload chunk", key, resp, "", uploadURL)
 }
 
 // Get opens key for reading, returning store.ErrNotFound if it does not exist.
@@ -426,7 +429,11 @@ func (s *APIStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("%w: %s", store.ErrNotFound, key)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		err := s.statusError("get", key, resp, tok)
+		var extra []string
+		if resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.RawQuery != "" {
+			extra = append(extra, resp.Request.URL.String(), resp.Request.URL.RawQuery)
+		}
+		err := s.statusError("get", key, resp, tok, extra...)
 		drainAndClose(resp.Body)
 		return nil, err
 	}
@@ -802,10 +809,10 @@ func (s *APIStore) toObjectInfo(key string, item graphDriveItem) store.ObjectInf
 	}
 }
 
-func (s *APIStore) statusError(op, key string, resp *http.Response, activeToken string) error {
+func (s *APIStore) statusError(op, key string, resp *http.Response, activeToken string, extraSecrets ...string) error {
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	msg := strings.TrimSpace(string(bytes.TrimSpace(snippet)))
-	msg = s.redactString(msg, activeToken)
+	msg = s.redactString(msg, activeToken, extraSecrets...)
 	if key != "" {
 		if msg != "" {
 			return fmt.Errorf("onedrive store: %s %q: HTTP %d: %s", op, key, resp.StatusCode, msg)
@@ -818,23 +825,42 @@ func (s *APIStore) statusError(op, key string, resp *http.Response, activeToken 
 	return fmt.Errorf("onedrive store: %s: HTTP %d", op, resp.StatusCode)
 }
 
-func (s *APIStore) redactErr(err error, activeToken string) error {
+func (s *APIStore) redactErr(err error, activeToken string, extraSecrets ...string) error {
 	if err == nil {
 		return nil
 	}
+	secrets := make([]string, 0, len(extraSecrets)+3)
+	secrets = append(secrets, extraSecrets...)
+
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr != nil && uerr.URL != "" {
+		if parsed, parseErr := url.Parse(uerr.URL); parseErr == nil {
+			if parsed.RawQuery != "" {
+				secrets = append(secrets, uerr.URL, parsed.RawQuery)
+			}
+			if parsed.User != nil {
+				if pass, ok := parsed.User.Password(); ok && pass != "" {
+					secrets = append(secrets, pass)
+				}
+			}
+		}
+		uerr.URL = stripURLQueryAndUser(uerr.URL)
+	}
+
 	orig := err.Error()
-	redacted := s.redactString(orig, activeToken)
+	redacted := s.redactString(orig, activeToken, secrets...)
 	if redacted == orig {
 		return err
 	}
 	return errors.New(redacted)
 }
 
-func (s *APIStore) redactString(text, activeToken string) string {
+func (s *APIStore) redactString(text, activeToken string, extraSecrets ...string) string {
 	if text == "" {
 		return text
 	}
-	var secrets []string
+	secrets := make([]string, 0, len(extraSecrets)+3)
+	secrets = append(secrets, extraSecrets...)
 	if activeToken != "" {
 		secrets = append(secrets, activeToken)
 	}
@@ -849,6 +875,24 @@ func (s *APIStore) redactString(text, activeToken string) string {
 	}
 	s.tokenMu.Unlock()
 	return redactText(text, secrets...)
+}
+
+func stripURLQueryAndUser(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String()
 }
 
 type graphDriveItem struct {
