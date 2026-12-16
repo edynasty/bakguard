@@ -345,6 +345,17 @@ export function ConnectorBrandIcon({
       </svg>
     );
   }
+  if (norm === 'dropbox') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M7.5 3.8L2 7.3l5.5 3.5L12 7.3 7.5 3.8z" fill="#0061FF" />
+        <path d="M16.5 3.8L12 7.3l4.5 3.5L22 7.3l-5.5-3.5z" fill="#0061FF" />
+        <path d="M2 14.3l5.5 3.5L12 14.3l-4.5-3.5L2 14.3z" fill="#0061FF" />
+        <path d="M16.5 10.8L12 14.3l4.5 3.5L22 14.3l-5.5-3.5z" fill="#0061FF" />
+        <path d="M7.5 19l4.5-3.2L16.5 19 12 21.8 7.5 19z" fill="#0061FF" opacity="0.82" />
+      </svg>
+    );
+  }
   if (norm === 'rclone') {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">

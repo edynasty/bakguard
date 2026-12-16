@@ -501,6 +501,98 @@ func TestInstallerSafeHookMergeAndUninstall(t *testing.T) {
 	}
 }
 
+func TestCCSwitchHarnessesAndGranularSetComponent(t *testing.T) {
+	home := t.TempDir()
+
+	// Create only a subset of harness directories to verify Detected detection.
+	for _, rel := range []string{".claude", ".gemini", ".openclaw", ".kimi"} {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := agentkit.Status(agentkit.StatusOptions{Harness: "all", HomeDir: home})
+	if err != nil {
+		t.Fatalf("Status all: %v", err)
+	}
+	if len(st.Results) != 12 {
+		t.Fatalf("expected 12 CC Switch harnesses, got %d", len(st.Results))
+	}
+	detectedCount := 0
+	for _, r := range st.Results {
+		if r.DisplayName == "" {
+			t.Errorf("harness %q missing DisplayName", r.Harness)
+		}
+		if r.Detected {
+			detectedCount++
+		}
+	}
+	if detectedCount != 4 {
+		t.Fatalf("expected 4 detected harnesses, got %d", detectedCount)
+	}
+
+	// Batch install only detected harnesses.
+	inst, err := agentkit.Install(agentkit.InstallOptions{
+		Harness: "detected",
+		HomeDir: home,
+	})
+	if err != nil {
+		t.Fatalf("Install detected: %v", err)
+	}
+	if len(inst.Results) != 4 {
+		t.Fatalf("expected 4 installed detected harnesses, got %d", len(inst.Results))
+	}
+
+	// Granular toggle: disable rule on openclaw, verify skill stays intact.
+	hr, err := agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:   "openclaw",
+		Component: "rule",
+		Enable:    false,
+		HomeDir:   home,
+	})
+	if err != nil {
+		t.Fatalf("SetComponent disable rule: %v", err)
+	}
+	if hr.RuleInstalled || !hr.SkillInstalled {
+		t.Fatalf("expected rule=false skill=true, got %+v", hr)
+	}
+
+	// Granular toggle: enable hook on claude, then disable it.
+	hr, err = agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:     "claude",
+		Component:   "hook",
+		Enable:      true,
+		HomeDir:     home,
+		BakguardBin: "/usr/local/bin/bakguard",
+	})
+	if err != nil || !hr.HookInstalled {
+		t.Fatalf("SetComponent enable hook: hr=%+v err=%v", hr, err)
+	}
+	hr, err = agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:   "claude",
+		Component: "hook",
+		Enable:    false,
+		HomeDir:   home,
+	})
+	if err != nil || hr.HookInstalled || !hr.RuleInstalled || !hr.SkillInstalled {
+		t.Fatalf("SetComponent disable hook: hr=%+v err=%v", hr, err)
+	}
+
+	// Uninstall detected harnesses cleanly.
+	un, err := agentkit.Uninstall(agentkit.InstallOptions{
+		Harness: "detected",
+		HomeDir: home,
+	})
+	if err != nil {
+		t.Fatalf("Uninstall detected: %v", err)
+	}
+	for _, r := range un.Results {
+		if r.RuleInstalled || r.SkillInstalled || r.HookInstalled {
+			t.Errorf("harness %q still has installed asset after uninstall: %+v", r.Harness, r)
+		}
+	}
+}
+
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)

@@ -4,9 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/edynasty/bakguard/internal/cas"
+	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/policy"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/syncer"
 	"github.com/spf13/cobra"
@@ -14,6 +18,9 @@ import (
 
 type saveOutput struct {
 	*cas.ManifestV1
+	PrimaryTarget string   `json:"primary_target,omitempty"`
+	KeptLocal     bool     `json:"kept_local"`
+	MatchedRule   string   `json:"matched_rule,omitempty"`
 	SyncedRemotes []string `json:"synced_remotes,omitempty"`
 	SyncWarnings  []string `json:"sync_warnings,omitempty"`
 }
@@ -32,7 +39,7 @@ func newSaveCmd(app *appContext) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "save <path>",
-		Short: "Capture a file, symlink, or directory snapshot into the local CAS vault",
+		Short: "Capture a file, symlink, or directory snapshot into user-configured backup storage",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -56,7 +63,7 @@ func newSaveCmd(app *appContext) *cobra.Command {
 				sess = strings.TrimSpace(os.Getenv("BAKGUARD_SESSION_ID"))
 			}
 
-			manifest, err := eng.Save(ctx, snapshot.SaveOptions{
+			saveOpts := snapshot.SaveOptions{
 				Path:              args[0],
 				Reason:            reason,
 				RetentionClass:    retClass,
@@ -66,66 +73,143 @@ func newSaveCmd(app *appContext) *cobra.Command {
 				Origin:            origin,
 				Excludes:          excludes,
 				NoDefaultExcludes: noDefaultExcludes,
-			})
-			if err != nil {
-				return err
 			}
 
-			out := saveOutput{ManifestV1: manifest}
+			// Evaluate user-defined routing rules & primary target transparently for the Agent.
+			absPath, _ := filepath.Abs(args[0])
+			var routeIn config.RouteInput
+			routeIn.Path = absPath
+			routeIn.RetentionClass = string(retClass)
+			if chk, chkErr := policy.Check(absPath, nil, time.Now()); chkErr == nil && chk != nil {
+				routeIn.Sensitive = chk.Sensitive
+			}
+			decision := cfg.ResolveRoute(routeIn)
 
-			// Explicit --sync <remote> fails loudly (including exit 20 on sensitive plaintext block).
-			if len(syncRemotes) > 0 {
-				for _, rName := range syncRemotes {
-					rName = strings.TrimSpace(rName)
-					if rName == "" {
-						continue
-					}
-					rCfg, ok := cfg.GetRemote(rName)
-					if !ok {
-						return fmt.Errorf("remote %q is not registered in config allowlist", rName)
-					}
-					remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
-					if err != nil {
-						return err
-					}
-					_, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
-						SnapshotIDs: []string{manifest.SnapshotID},
-					})
-					closeStoreIfCloser(remoteRepo.Store())
-					if pushErr != nil {
-						if errors.Is(pushErr, syncer.ErrSensitivePlaintextBlocked) {
-							return &ExitError{Code: ExitSensitiveBlocked, Err: pushErr}
-						}
-						return pushErr
-					}
-					out.SyncedRemotes = append(out.SyncedRemotes, rName)
+			var manifest *cas.ManifestV1
+			var out saveOutput
+			out.PrimaryTarget = decision.PrimaryTarget
+			out.KeptLocal = decision.KeepLocalCopy
+			out.MatchedRule = decision.RuleName
+
+			// Direct-to-remote mode (不落本机): write CAS blobs straight to the target repository
+			// without writing any blob data to local disk; index metadata in local catalog only.
+			if len(syncRemotes) == 0 && decision.PrimaryTarget != "local" && !decision.KeepLocalCopy {
+				rCfg, ok := cfg.GetRemote(decision.PrimaryTarget)
+				if !ok {
+					return fmt.Errorf("routed primary target %q is not registered in config allowlist", decision.PrimaryTarget)
 				}
-			} else if len(cfg.Defaults.AutoSyncRemotes) > 0 {
-				// Best-effort post-save auto-sync: never fails the local save.
-				for _, rName := range cfg.Defaults.AutoSyncRemotes {
-					rName = strings.TrimSpace(rName)
-					if rName == "" {
-						continue
-					}
-					rCfg, ok := cfg.GetRemote(rName)
+				if routeIn.Sensitive && !rCfg.Encrypt && !rCfg.TrustPrivate {
+					return &ExitError{Code: ExitSensitiveBlocked, Err: syncer.ErrSensitivePlaintextBlocked}
+				}
+				remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
+				if err != nil {
+					return fmt.Errorf("open routed target %q: %w", decision.PrimaryTarget, err)
+				}
+				remoteEng := &snapshot.Engine{
+					Repo:        remoteRepo,
+					Catalog:     cat,
+					HostID:      eng.HostID,
+					MaxFileSize: eng.MaxFileSize,
+				}
+				manifest, err = remoteEng.Save(ctx, saveOpts)
+				if err != nil {
+					closeStoreIfCloser(remoteRepo.Store())
+					return err
+				}
+				_ = cat.SetHasLocalBlobs(manifest.SnapshotID, false)
+				_ = cat.MarkRemote(manifest.SnapshotID, rCfg.Name, time.Now().UTC())
+				out.ManifestV1 = manifest
+				out.SyncedRemotes = append(out.SyncedRemotes, rCfg.Name)
+
+				// Best-effort replicate to any secondary targets from the routing decision.
+				for _, repName := range decision.ReplicateTo {
+					repCfg, ok := cfg.GetRemote(repName)
 					if !ok {
-						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync remote %q is not in allowlist", rName)))
 						continue
 					}
-					remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
+					repRepo, err := openOrInitRemoteRepo(ctx, repCfg, paths, app.secrets, true)
 					if err != nil {
-						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync %q: %v", rName, err)))
+						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, err)))
 						continue
 					}
-					_, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
+					_, pushErr := syncer.Push(ctx, remoteRepo, cat, repRepo, repCfg, syncer.PushOptions{
 						SnapshotIDs: []string{manifest.SnapshotID},
 					})
-					closeStoreIfCloser(remoteRepo.Store())
+					closeStoreIfCloser(repRepo.Store())
 					if pushErr != nil {
-						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync %q: %v", rName, pushErr)))
+						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, pushErr)))
 						continue
 					}
-					out.SyncedRemotes = append(out.SyncedRemotes, rName)
+					out.SyncedRemotes = append(out.SyncedRemotes, repName)
+				}
+				closeStoreIfCloser(remoteRepo.Store())
+			} else {
+				// Standard local-first save (kept on local disk + optional push to primary/replicas).
+				manifest, err = eng.Save(ctx, saveOpts)
+				if err != nil {
+					return err
+				}
+				out.ManifestV1 = manifest
+				out.KeptLocal = true
+
+				// Explicit --sync <remote> fails loudly (including exit 20 on sensitive plaintext block).
+				if len(syncRemotes) > 0 {
+					for _, rName := range syncRemotes {
+						rName = strings.TrimSpace(rName)
+						if rName == "" {
+							continue
+						}
+						rCfg, ok := cfg.GetRemote(rName)
+						if !ok {
+							return fmt.Errorf("remote %q is not registered in config allowlist", rName)
+						}
+						remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
+						if err != nil {
+							return err
+						}
+						_, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
+							SnapshotIDs: []string{manifest.SnapshotID},
+						})
+						closeStoreIfCloser(remoteRepo.Store())
+						if pushErr != nil {
+							if errors.Is(pushErr, syncer.ErrSensitivePlaintextBlocked) {
+								return &ExitError{Code: ExitSensitiveBlocked, Err: pushErr}
+							}
+							return pushErr
+						}
+						out.SyncedRemotes = append(out.SyncedRemotes, rName)
+					}
+				} else {
+					var pushTargets []string
+					if decision.PrimaryTarget != "local" {
+						pushTargets = append(pushTargets, decision.PrimaryTarget)
+					}
+					pushTargets = append(pushTargets, decision.ReplicateTo...)
+					for _, rName := range pushTargets {
+						rName = strings.TrimSpace(rName)
+						if rName == "" {
+							continue
+						}
+						rCfg, ok := cfg.GetRemote(rName)
+						if !ok {
+							out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync remote %q is not in allowlist", rName)))
+							continue
+						}
+						remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
+						if err != nil {
+							out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync %q: %v", rName, err)))
+							continue
+						}
+						_, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
+							SnapshotIDs: []string{manifest.SnapshotID},
+						})
+						closeStoreIfCloser(remoteRepo.Store())
+						if pushErr != nil {
+							out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("auto-sync %q: %v", rName, pushErr)))
+							continue
+						}
+						out.SyncedRemotes = append(out.SyncedRemotes, rName)
+					}
 				}
 			}
 
@@ -133,8 +217,12 @@ func newSaveCmd(app *appContext) *cobra.Command {
 				return writeJSON(cmd.OutOrStdout(), out, app.secrets)
 			}
 			if !app.quiet {
-				writeLine(cmd.OutOrStdout(), app.secrets, "Saved snapshot %s (%s, %d file(s), %d bytes, class=%s, sensitive=%v)",
-					manifest.SnapshotID, manifest.SourcePath, manifest.FileCount, manifest.TotalSize, manifest.RetentionClass, manifest.Sensitive)
+				targetDesc := out.PrimaryTarget
+				if !out.KeptLocal && targetDesc != "" && targetDesc != "local" {
+					targetDesc = targetDesc + " (direct, no local blobs)"
+				}
+				writeLine(cmd.OutOrStdout(), app.secrets, "Saved snapshot %s (%s, %d file(s), %d bytes, class=%s, target=%s, sensitive=%v)",
+					manifest.SnapshotID, manifest.SourcePath, manifest.FileCount, manifest.TotalSize, manifest.RetentionClass, targetDesc, manifest.Sensitive)
 				for _, w := range out.SyncWarnings {
 					writeLine(cmd.ErrOrStderr(), app.secrets, "Warning: %s", w)
 				}

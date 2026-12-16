@@ -224,6 +224,10 @@ export interface SyncResponse {
 
 export interface HarnessResult {
   harness: string;
+  display_name?: string;
+  detect_dir?: string;
+  detected: boolean;
+  supports_hook: boolean;
   rule_path: string;
   skill_path: string;
   hook_path?: string;
@@ -231,6 +235,62 @@ export interface HarnessResult {
   skill_installed: boolean;
   hook_installed: boolean;
   updated_files?: string[];
+  removed_files?: string[];
+}
+
+export interface RoutingRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  path_glob?: string;
+  project?: string;
+  retention_class?: string;
+  sensitive_only?: boolean;
+  target: string;
+  keep_local_copy: boolean;
+  replicate_to?: string[];
+}
+
+export interface RouteDecision {
+  rule_id?: string;
+  rule_name?: string;
+  primary_target: string;
+  keep_local_copy: boolean;
+  replicate_to: string[];
+}
+
+export interface LocationQuota {
+  name: string;
+  type: string;
+  supported: boolean;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  bakguard_bytes: number;
+  source?: string;
+  error?: string;
+}
+
+export interface QuickCloudConnectRequest {
+  provider: 'gdrive' | 'onedrive' | 'dropbox';
+  name?: string;
+  folder?: string;
+  auto_sync?: boolean;
+  set_as_primary?: boolean;
+  keep_local_copy?: boolean;
+  custom_client_id?: string;
+  custom_client_secret?: string;
+  account_type?: string;
+  tenant_id?: string;
+  scope?: string;
+  auto_install_engine?: boolean;
+}
+
+export interface QuickCloudConnectResponse {
+  connector: ConnectorView;
+  method: string;
+  initialized: boolean;
+  primary_target: string;
 }
 
 export interface OverviewResponse {
@@ -242,7 +302,10 @@ export interface OverviewResponse {
   encrypted: boolean;
   default_retention_class: RetentionClass;
   max_file_size: number;
+  primary_target: string;
+  keep_local_copy: boolean;
   auto_sync_remotes: string[];
+  routing_rules: RoutingRule[];
   remotes_count: number;
   default_scan_dir: string;
   stats: CatalogStats;
@@ -354,7 +417,11 @@ export interface CloudAdapterEnv {
   icloud_available: boolean;
   icloud_container?: string;
   rclone_installed: boolean;
+  rclone_path?: string;
   rclone_remotes: string[];
+  brew_available: boolean;
+  gdrive_builtin_oauth: boolean;
+  onedrive_builtin_oauth: boolean;
 }
 
 export interface AuthPromptEvent {

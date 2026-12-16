@@ -6,13 +6,28 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
 const antigravityHookKey = "bakguard-guardrail"
 
-var allHarnesses = []string{"antigravity", "claude", "codex", "cursor", "opencode"}
+// allHarnesses lists all supported AI coding agent harnesses (matching CC Switch parity).
+var allHarnesses = []string{
+	"claude",
+	"codex",
+	"gemini",
+	"antigravity",
+	"opencode",
+	"openclaw",
+	"cursor",
+	"copilot",
+	"codebuddy",
+	"qoder",
+	"kimi",
+	"hermes",
+}
 
 // InstallOptions configures installing or uninstalling BakGuard agent assets.
 type InstallOptions struct {
@@ -31,9 +46,24 @@ type StatusOptions struct {
 	HomeDir string
 }
 
+// SetComponentOptions configures installing or uninstalling a single component
+// ("rule", "skill", or "hook") for one harness.
+type SetComponentOptions struct {
+	Harness     string
+	Component   string // "rule", "skill", "hook"
+	Enable      bool
+	HomeDir     string
+	BakguardBin string
+	BackupFn    func(path string) error
+}
+
 // HarnessResult reports installed paths and actions performed for one agent harness.
 type HarnessResult struct {
 	Harness        string   `json:"harness"`
+	DisplayName    string   `json:"display_name,omitempty"`
+	DetectDir      string   `json:"detect_dir,omitempty"`
+	Detected       bool     `json:"detected"`
+	SupportsHook   bool     `json:"supports_hook"`
 	RulePath       string   `json:"rule_path"`
 	SkillPath      string   `json:"skill_path"`
 	HookPath       string   `json:"hook_path,omitempty"`
@@ -59,6 +89,8 @@ type StatusResult struct {
 
 type harnessSpec struct {
 	name        string
+	displayName string
+	detectDir   string
 	rulePath    string
 	ruleContent string
 	skillPath   string
@@ -81,11 +113,15 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 
 	for _, sp := range specs {
 		hr := HarnessResult{
-			Harness:   sp.name,
-			RulePath:  sp.rulePath,
-			SkillPath: sp.skillPath,
-			HookPath:  sp.hookPath,
-			DryRun:    opts.DryRun,
+			Harness:      sp.name,
+			DisplayName:  sp.displayName,
+			DetectDir:    sp.detectDir,
+			Detected:     dirExists(sp.detectDir),
+			SupportsHook: sp.hookPath != "",
+			RulePath:     sp.rulePath,
+			SkillPath:    sp.skillPath,
+			HookPath:     sp.hookPath,
+			DryRun:       opts.DryRun,
 		}
 
 		if opts.DryRun {
@@ -155,6 +191,10 @@ func Status(opts StatusOptions) (*StatusResult, error) {
 	for _, sp := range specs {
 		hr := HarnessResult{
 			Harness:        sp.name,
+			DisplayName:    sp.displayName,
+			DetectDir:      sp.detectDir,
+			Detected:       dirExists(sp.detectDir),
+			SupportsHook:   sp.hookPath != "",
 			RulePath:       sp.rulePath,
 			SkillPath:      sp.skillPath,
 			HookPath:       sp.hookPath,
@@ -165,6 +205,97 @@ func Status(opts StatusOptions) (*StatusResult, error) {
 		res.Results = append(res.Results, hr)
 	}
 	return res, nil
+}
+
+// SetComponent installs or uninstalls a single component ("rule", "skill", or "hook")
+// for a specific harness without disturbing other components or sibling configs.
+func SetComponent(opts SetComponentOptions) (*HarnessResult, error) {
+	specs, err := resolveHarnesses(opts.Harness, opts.HomeDir, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(specs) != 1 {
+		return nil, fmt.Errorf("SetComponent requires a single harness name, got %q", opts.Harness)
+	}
+	sp := specs[0]
+	comp := strings.ToLower(strings.TrimSpace(opts.Component))
+	bin := resolveBakguardBin(opts.BakguardBin)
+
+	hr := HarnessResult{
+		Harness:      sp.name,
+		DisplayName:  sp.displayName,
+		DetectDir:    sp.detectDir,
+		Detected:     dirExists(sp.detectDir),
+		SupportsHook: sp.hookPath != "",
+		RulePath:     sp.rulePath,
+		SkillPath:    sp.skillPath,
+		HookPath:     sp.hookPath,
+	}
+
+	switch comp {
+	case "rule":
+		if opts.Enable {
+			if err := writeFileAtomic(sp.rulePath, []byte(sp.ruleContent), 0o644); err != nil {
+				return nil, fmt.Errorf("install %s rule %q: %w", sp.name, sp.rulePath, err)
+			}
+			hr.UpdatedFiles = append(hr.UpdatedFiles, sp.rulePath)
+		} else if fileExists(sp.rulePath) {
+			if err := os.Remove(sp.rulePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("uninstall %s rule %q: %w", sp.name, sp.rulePath, err)
+			}
+			hr.RemovedFiles = append(hr.RemovedFiles, sp.rulePath)
+		}
+	case "skill":
+		if opts.Enable {
+			if err := writeFileAtomic(sp.skillPath, []byte(SkillMarkdown), 0o644); err != nil {
+				return nil, fmt.Errorf("install %s skill %q: %w", sp.name, sp.skillPath, err)
+			}
+			hr.UpdatedFiles = append(hr.UpdatedFiles, sp.skillPath)
+		} else if fileExists(sp.skillPath) {
+			if err := os.Remove(sp.skillPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("uninstall %s skill %q: %w", sp.name, sp.skillPath, err)
+			}
+			_ = os.Remove(filepath.Dir(sp.skillPath))
+			hr.RemovedFiles = append(hr.RemovedFiles, sp.skillPath)
+		}
+	case "hook":
+		if sp.hookPath == "" {
+			return nil, fmt.Errorf("harness %q does not support PreToolUse hooks", sp.name)
+		}
+		if opts.Enable {
+			if fileExists(sp.hookPath) && opts.BackupFn != nil {
+				if err := opts.BackupFn(sp.hookPath); err != nil {
+					return nil, fmt.Errorf("backup existing hook config %q: %w", sp.hookPath, err)
+				}
+				hr.BackedUpFiles = append(hr.BackedUpFiles, sp.hookPath)
+			}
+			if err := installHookConfig(sp.name, sp.hookPath, bin); err != nil {
+				return nil, fmt.Errorf("install %s hook %q: %w", sp.name, sp.hookPath, err)
+			}
+			hr.UpdatedFiles = append(hr.UpdatedFiles, sp.hookPath)
+		} else if isHookInstalled(sp.name, sp.hookPath) {
+			if opts.BackupFn != nil {
+				if err := opts.BackupFn(sp.hookPath); err != nil {
+					return nil, fmt.Errorf("backup hook config %q: %w", sp.hookPath, err)
+				}
+				hr.BackedUpFiles = append(hr.BackedUpFiles, sp.hookPath)
+			}
+			changed, err := uninstallHookConfig(sp.name, sp.hookPath)
+			if err != nil {
+				return nil, fmt.Errorf("uninstall %s hook %q: %w", sp.name, sp.hookPath, err)
+			}
+			if changed {
+				hr.UpdatedFiles = append(hr.UpdatedFiles, sp.hookPath)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("unsupported component %q (expected rule, skill, or hook)", opts.Component)
+	}
+
+	hr.RuleInstalled = fileExists(sp.rulePath)
+	hr.SkillInstalled = fileExists(sp.skillPath)
+	hr.HookInstalled = isHookInstalled(sp.name, sp.hookPath)
+	return &hr, nil
 }
 
 // Uninstall removes BakGuard's rule, skill, and (when present unless SkipHook is true)
@@ -181,11 +312,15 @@ func Uninstall(opts InstallOptions) (*InstallResult, error) {
 	}
 	for _, sp := range specs {
 		hr := HarnessResult{
-			Harness:   sp.name,
-			RulePath:  sp.rulePath,
-			SkillPath: sp.skillPath,
-			HookPath:  sp.hookPath,
-			DryRun:    opts.DryRun,
+			Harness:      sp.name,
+			DisplayName:  sp.displayName,
+			DetectDir:    sp.detectDir,
+			Detected:     dirExists(sp.detectDir),
+			SupportsHook: sp.hookPath != "",
+			RulePath:     sp.rulePath,
+			SkillPath:    sp.skillPath,
+			HookPath:     sp.hookPath,
+			DryRun:       opts.DryRun,
 		}
 
 		if fileExists(sp.rulePath) {
@@ -258,57 +393,149 @@ func resolveHarnesses(rawHarness, rawHome, defaultHarness string) ([]harnessSpec
 	}
 
 	var names []string
-	if h == "all" {
+	switch h {
+	case "all":
 		names = append(names, allHarnesses...)
-	} else {
+	case "detected":
+		for _, candidate := range allHarnesses {
+			sp, ok := buildHarnessSpec(candidate, home)
+			if ok && dirExists(sp.detectDir) {
+				names = append(names, candidate)
+			}
+		}
+		if len(names) == 0 {
+			names = append(names, "antigravity")
+		}
+	default:
 		names = []string{h}
 	}
 
 	specs := make([]harnessSpec, 0, len(names))
 	for _, name := range names {
-		switch name {
-		case "antigravity":
-			specs = append(specs, harnessSpec{
-				name:        "antigravity",
-				rulePath:    filepath.Join(home, ".gemini", "config", "rules", RuleFileName),
-				ruleContent: RuleMarkdown,
-				skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
-				hookPath:    filepath.Join(home, ".gemini", "config", "hooks.json"),
-			})
-		case "claude":
-			specs = append(specs, harnessSpec{
-				name:        "claude",
-				rulePath:    filepath.Join(home, ".claude", "rules", RuleFileName),
-				ruleContent: RuleMarkdown,
-				skillPath:   filepath.Join(home, ".claude", "skills", SkillDirName, SkillFileName),
-				hookPath:    filepath.Join(home, ".claude", "settings.json"),
-			})
-		case "codex":
-			specs = append(specs, harnessSpec{
-				name:        "codex",
-				rulePath:    filepath.Join(home, ".codex", "rules", RuleFileName),
-				ruleContent: RuleMarkdown,
-				skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
-			})
-		case "cursor":
-			specs = append(specs, harnessSpec{
-				name:        "cursor",
-				rulePath:    filepath.Join(home, ".cursor", "rules", CursorRuleFileName),
-				ruleContent: CursorRuleMarkdown(),
-				skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
-			})
-		case "opencode":
-			specs = append(specs, harnessSpec{
-				name:        "opencode",
-				rulePath:    filepath.Join(home, ".config", "opencode", "rules", RuleFileName),
-				ruleContent: RuleMarkdown,
-				skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
-			})
-		default:
-			return nil, fmt.Errorf("unsupported harness %q (expected antigravity, claude, codex, cursor, opencode, or all)", name)
+		sp, ok := buildHarnessSpec(name, home)
+		if !ok {
+			return nil, fmt.Errorf("unsupported harness %q (expected one of %s, detected, or all)", name, strings.Join(allHarnesses, ", "))
 		}
+		specs = append(specs, sp)
 	}
 	return specs, nil
+}
+
+func buildHarnessSpec(name, home string) (harnessSpec, bool) {
+	switch name {
+	case "claude":
+		return harnessSpec{
+			name:        "claude",
+			displayName: "Claude Code",
+			detectDir:   filepath.Join(home, ".claude"),
+			rulePath:    filepath.Join(home, ".claude", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".claude", "skills", SkillDirName, SkillFileName),
+			hookPath:    filepath.Join(home, ".claude", "settings.json"),
+		}, true
+	case "codex":
+		return harnessSpec{
+			name:        "codex",
+			displayName: "Codex",
+			detectDir:   filepath.Join(home, ".codex"),
+			rulePath:    filepath.Join(home, ".codex", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".codex", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "gemini":
+		return harnessSpec{
+			name:        "gemini",
+			displayName: "Gemini CLI",
+			detectDir:   filepath.Join(home, ".gemini"),
+			rulePath:    filepath.Join(home, ".gemini", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".gemini", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "antigravity":
+		return harnessSpec{
+			name:        "antigravity",
+			displayName: "Antigravity",
+			detectDir:   filepath.Join(home, ".gemini", "config"),
+			rulePath:    filepath.Join(home, ".gemini", "config", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
+			hookPath:    filepath.Join(home, ".gemini", "config", "hooks.json"),
+		}, true
+	case "opencode":
+		return harnessSpec{
+			name:        "opencode",
+			displayName: "OpenCode",
+			detectDir:   filepath.Join(home, ".config", "opencode"),
+			rulePath:    filepath.Join(home, ".config", "opencode", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".config", "opencode", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "openclaw":
+		return harnessSpec{
+			name:        "openclaw",
+			displayName: "OpenClaw",
+			detectDir:   filepath.Join(home, ".openclaw"),
+			rulePath:    filepath.Join(home, ".openclaw", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".openclaw", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "cursor":
+		return harnessSpec{
+			name:        "cursor",
+			displayName: "Cursor",
+			detectDir:   filepath.Join(home, ".cursor"),
+			rulePath:    filepath.Join(home, ".cursor", "rules", CursorRuleFileName),
+			ruleContent: CursorRuleMarkdown(),
+			skillPath:   filepath.Join(home, ".cursor", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "copilot":
+		return harnessSpec{
+			name:        "copilot",
+			displayName: "GitHub Copilot",
+			detectDir:   filepath.Join(home, ".copilot"),
+			rulePath:    filepath.Join(home, ".copilot", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".copilot", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "codebuddy":
+		return harnessSpec{
+			name:        "codebuddy",
+			displayName: "CodeBuddy",
+			detectDir:   filepath.Join(home, ".codebuddy"),
+			rulePath:    filepath.Join(home, ".codebuddy", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".codebuddy", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "qoder":
+		return harnessSpec{
+			name:        "qoder",
+			displayName: "Qoder",
+			detectDir:   filepath.Join(home, ".qoder"),
+			rulePath:    filepath.Join(home, ".qoder", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".qoder", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "kimi":
+		return harnessSpec{
+			name:        "kimi",
+			displayName: "Kimi CLI",
+			detectDir:   filepath.Join(home, ".kimi"),
+			rulePath:    filepath.Join(home, ".kimi", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".kimi", "skills", SkillDirName, SkillFileName),
+		}, true
+	case "hermes":
+		return harnessSpec{
+			name:        "hermes",
+			displayName: "Hermes Agent",
+			detectDir:   filepath.Join(home, ".hermes"),
+			rulePath:    filepath.Join(home, ".hermes", "rules", RuleFileName),
+			ruleContent: RuleMarkdown,
+			skillPath:   filepath.Join(home, ".hermes", "skills", SkillDirName, SkillFileName),
+		}, true
+	default:
+		return harnessSpec{}, false
+	}
 }
 
 func resolveBakguardBin(explicit string) string {
@@ -316,7 +543,29 @@ func resolveBakguardBin(explicit string) string {
 		return trimmed
 	}
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		return exe
+		base := strings.ToLower(filepath.Base(exe))
+		if !strings.Contains(exe, ".app/Contents/MacOS/") && base == "bakguard" {
+			return exe
+		}
+	}
+	if p, err := exec.LookPath("bakguard"); err == nil && p != "" {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	candidates := []string{
+		"/opt/homebrew/bin/bakguard",
+		"/usr/local/bin/bakguard",
+	}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "bakguard"),
+			filepath.Join(home, "go", "bin", "bakguard"),
+		)
+	}
+	for _, c := range candidates {
+		if fileExists(c) {
+			return c
+		}
 	}
 	return "bakguard"
 }
@@ -645,4 +894,12 @@ func fileExists(path string) bool {
 	}
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func dirExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

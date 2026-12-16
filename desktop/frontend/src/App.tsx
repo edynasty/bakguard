@@ -17,6 +17,7 @@ import type {
   ConnectorTestResponse,
   ConnectorTypeSpec,
   Locale,
+  LocationQuota,
   NavTab,
   OverviewResponse,
   ThemeMode,
@@ -48,7 +49,12 @@ export function App() {
     icloud_available: false,
     rclone_installed: false,
     rclone_remotes: [],
+    brew_available: false,
+    gdrive_builtin_oauth: false,
+    onedrive_builtin_oauth: false,
   });
+  const [quotas, setQuotas] = useState<Record<string, LocationQuota>>({});
+  const [quotasLoading, setQuotasLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [migrateSubTab, setMigrateSubTab] = useState<MigrateSubTab>('transfer');
@@ -119,6 +125,22 @@ export function App() {
     });
   }, []);
 
+  const loadQuotas = useCallback(async () => {
+    setQuotasLoading(true);
+    try {
+      const list = await api.listLocationQuotas();
+      const map: Record<string, LocationQuota> = {};
+      for (const q of list || []) {
+        map[q.name] = q;
+      }
+      setQuotas(map);
+    } catch {
+      // Quotas are best-effort; ignore offline errors silently.
+    } finally {
+      setQuotasLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       const [ov, cat, env] = await Promise.all([
@@ -128,17 +150,23 @@ export function App() {
           icloud_available: false,
           rclone_installed: false,
           rclone_remotes: [],
+          brew_available: false,
+          gdrive_builtin_oauth: false,
+          onedrive_builtin_oauth: false,
         })),
       ]);
       setOverview(ov);
       setCatalog(cat || []);
       setCloudEnv(env);
+      if (ov.initialized) {
+        void loadQuotas();
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, loadQuotas]);
 
   useEffect(() => {
     void loadData();
@@ -196,7 +224,7 @@ export function App() {
 
   const handleConfigureAllAgents = async () => {
     try {
-      await api.installAgentAssets({ harness: 'all', with_hook: false });
+      await api.installAgentAssets({ harness: 'detected', with_hook: false });
       notify(t(locale, 'agentsInstallAllDone'));
       handleRefreshAll();
     } catch (err) {
@@ -239,7 +267,9 @@ export function App() {
   };
 
   const harnesses = overview?.agent_harnesses || [];
+  const detectedHarnesses = harnesses.filter((h) => h.detected);
   const readyAgentsCount = harnesses.filter((h) => h.rule_installed && h.skill_installed).length;
+  const sidebarAgentTotal = detectedHarnesses.length || harnesses.length;
 
   return (
     <div className="app-shell">
@@ -253,7 +283,7 @@ export function App() {
         onSelectTab={setActiveTab}
         vaultPath={overview?.vault_path || ''}
         agentReadyCount={readyAgentsCount}
-        agentTotalCount={harnesses.length}
+        agentTotalCount={sidebarAgentTotal}
         snapshotCount={overview?.stats.snapshot_count || 0}
         connectors={overview?.connectors || []}
         testResults={testResults}
@@ -337,6 +367,7 @@ export function App() {
           <OverviewView
             locale={locale}
             overview={overview}
+            quotas={quotas}
             testResults={testResults}
             syncingAll={syncingAll}
             onAddLocation={openAddLocation}
@@ -361,9 +392,15 @@ export function App() {
             vaultPath={overview.vault_path}
             encrypted={overview.encrypted}
             dedupBytes={overview.stats.unique_blob_size}
+            primaryTarget={overview.primary_target || 'local'}
+            keepLocalCopy={overview.keep_local_copy ?? true}
+            routingRules={overview.routing_rules || []}
             catalog={catalog}
             cloudEnv={cloudEnv}
             connectors={overview.connectors || []}
+            quotas={quotas}
+            quotasLoading={quotasLoading}
+            onRefreshQuotas={loadQuotas}
             testResults={testResults}
             onTestResult={(name, res) =>
               setTestResults((prev) => ({ ...prev, [name]: res }))

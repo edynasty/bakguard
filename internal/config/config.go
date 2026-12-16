@@ -17,10 +17,11 @@ const (
 
 // Config represents the persisted bakguard configuration file.
 type Config struct {
-	Version  int            `yaml:"version"`
-	Local    LocalConfig    `yaml:"local"`
-	Defaults DefaultsConfig `yaml:"defaults"`
-	Remotes  []RemoteConfig `yaml:"remotes,omitempty"`
+	Version      int            `yaml:"version"`
+	Local        LocalConfig    `yaml:"local"`
+	Defaults     DefaultsConfig `yaml:"defaults"`
+	RoutingRules []RoutingRule  `yaml:"routing_rules,omitempty"`
+	Remotes      []RemoteConfig `yaml:"remotes,omitempty"`
 }
 
 // LocalConfig configures the local CAS vault.
@@ -31,12 +32,28 @@ type LocalConfig struct {
 	PassphraseEnv string `yaml:"passphrase_env,omitempty"`
 }
 
-// DefaultsConfig stores default backup behavior and limits.
+// DefaultsConfig stores default backup behavior, landing target, and limits.
 type DefaultsConfig struct {
 	RetentionClass  string   `yaml:"retention_class"`
 	MaxFileSize     int64    `yaml:"max_file_size"`
+	PrimaryTarget   string   `yaml:"primary_target,omitempty"`
+	KeepLocalCopy   *bool    `yaml:"keep_local_copy,omitempty"`
 	AutoSyncRemotes []string `yaml:"auto_sync_remotes,omitempty"`
 	DefaultExcludes []string `yaml:"default_excludes,omitempty"`
+}
+
+// RoutingRule defines a user-managed rule deciding where matching Agent backups land.
+type RoutingRule struct {
+	ID             string   `yaml:"id" json:"id"`
+	Name           string   `yaml:"name" json:"name"`
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	PathGlob       string   `yaml:"path_glob,omitempty" json:"path_glob,omitempty"`
+	Project        string   `yaml:"project,omitempty" json:"project,omitempty"`
+	RetentionClass string   `yaml:"retention_class,omitempty" json:"retention_class,omitempty"`
+	SensitiveOnly  bool     `yaml:"sensitive_only,omitempty" json:"sensitive_only,omitempty"`
+	Target         string   `yaml:"target" json:"target"`
+	KeepLocalCopy  bool     `yaml:"keep_local_copy" json:"keep_local_copy"`
+	ReplicateTo    []string `yaml:"replicate_to,omitempty" json:"replicate_to,omitempty"`
 }
 
 // RemoteConfig defines a pre-registered remote target in the allowlist.

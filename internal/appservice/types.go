@@ -4,28 +4,32 @@ import (
 	"github.com/edynasty/bakguard/internal/agentkit"
 	"github.com/edynasty/bakguard/internal/cas"
 	"github.com/edynasty/bakguard/internal/catalog"
+	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/policy"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/syncer"
 )
 
-// OverviewResponse summarizes the local BakGuard vault, settings, recent snapshots, and agent status.
+// OverviewResponse summarizes the local BakGuard vault, settings, routing rules, recent snapshots, and agent status.
 type OverviewResponse struct {
-	Initialized           bool                       `json:"initialized"`
-	Version               string                     `json:"version"`
-	HostID                string                     `json:"host_id"`
-	VaultPath             string                     `json:"vault_path"`
-	ConfigPath            string                     `json:"config_path"`
-	Encrypted             bool                       `json:"encrypted"`
-	DefaultRetentionClass string                     `json:"default_retention_class"`
-	MaxFileSize           int64                      `json:"max_file_size"`
-	AutoSyncRemotes       []string                   `json:"auto_sync_remotes"`
-	RemotesCount          int                        `json:"remotes_count"`
-	DefaultScanDir        string                     `json:"default_scan_dir"`
-	Stats                 catalog.Stats              `json:"stats"`
-	RecentSnapshots       []catalog.SnapshotSummary  `json:"recent_snapshots"`
-	Connectors            []ConnectorView            `json:"connectors"`
-	AgentHarnesses        []agentkit.HarnessResult   `json:"agent_harnesses"`
+	Initialized           bool                      `json:"initialized"`
+	Version               string                    `json:"version"`
+	HostID                string                    `json:"host_id"`
+	VaultPath             string                    `json:"vault_path"`
+	ConfigPath            string                    `json:"config_path"`
+	Encrypted             bool                      `json:"encrypted"`
+	DefaultRetentionClass string                    `json:"default_retention_class"`
+	MaxFileSize           int64                     `json:"max_file_size"`
+	PrimaryTarget         string                    `json:"primary_target"`
+	KeepLocalCopy         bool                      `json:"keep_local_copy"`
+	RoutingRules          []config.RoutingRule      `json:"routing_rules"`
+	AutoSyncRemotes       []string                  `json:"auto_sync_remotes"`
+	RemotesCount          int                       `json:"remotes_count"`
+	DefaultScanDir        string                    `json:"default_scan_dir"`
+	Stats                 catalog.Stats             `json:"stats"`
+	RecentSnapshots       []catalog.SnapshotSummary `json:"recent_snapshots"`
+	Connectors            []ConnectorView           `json:"connectors"`
+	AgentHarnesses        []agentkit.HarnessResult  `json:"agent_harnesses"`
 }
 
 // InitVaultRequest configures first-run vault initialization from the desktop app.
@@ -268,18 +272,88 @@ type AdoptRequest struct {
 	DryRun         bool     `json:"dry_run"`
 }
 
-// CloudAdapterEnv reports locally available native cloud bridges (macOS iCloud CloudDocs, rclone remotes).
+// CloudAdapterEnv reports locally available native cloud bridges (macOS iCloud CloudDocs, rclone remotes, built-in OAuth, brew).
 type CloudAdapterEnv struct {
-	ICloudAvailable bool     `json:"icloud_available"`
-	ICloudContainer string   `json:"icloud_container,omitempty"`
-	RcloneInstalled bool     `json:"rclone_installed"`
-	RcloneRemotes   []string `json:"rclone_remotes"`
+	ICloudAvailable      bool     `json:"icloud_available"`
+	ICloudContainer      string   `json:"icloud_container,omitempty"`
+	RcloneInstalled      bool     `json:"rclone_installed"`
+	RclonePath           string   `json:"rclone_path,omitempty"`
+	RcloneRemotes        []string `json:"rclone_remotes"`
+	BrewAvailable        bool     `json:"brew_available"`
+	GDriveBuiltinOAuth   bool     `json:"gdrive_builtin_oauth"`
+	OneDriveBuiltinOAuth bool     `json:"onedrive_builtin_oauth"`
 }
 
 // InstallAgentRequest installs or updates AI agent rules/skills/hooks for a harness.
 type InstallAgentRequest struct {
 	Harness  string `json:"harness"`
 	WithHook bool   `json:"with_hook"`
+}
+
+// UninstallAgentRequest removes AI agent rules, skill, and/or hook for a harness.
+type UninstallAgentRequest struct {
+	Harness  string `json:"harness"`
+	SkipHook bool   `json:"skip_hook"`
+}
+
+// ToggleAgentComponentRequest installs or uninstalls a single component ("rule", "skill", "hook") for one harness.
+type ToggleAgentComponentRequest struct {
+	Harness   string `json:"harness"`
+	Component string `json:"component"`
+	Install   bool   `json:"install"`
+}
+
+// DefaultRoutingRequest sets the user's global landing target and whether to keep local blobs.
+type DefaultRoutingRequest struct {
+	PrimaryTarget   string   `json:"primary_target"`
+	KeepLocalCopy   bool     `json:"keep_local_copy"`
+	AutoSyncRemotes []string `json:"auto_sync_remotes,omitempty"`
+}
+
+// EvaluateRouteRequest previews which rule and storage target a candidate path will route to.
+type EvaluateRouteRequest struct {
+	Path           string `json:"path"`
+	ProjectName    string `json:"project_name,omitempty"`
+	RetentionClass string `json:"retention_class,omitempty"`
+	Sensitive      bool   `json:"sensitive,omitempty"`
+}
+
+// LocationQuota reports storage capacity and BakGuard usage for a local or third-party storage location.
+type LocationQuota struct {
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	Supported     bool   `json:"supported"`
+	TotalBytes    int64  `json:"total_bytes"`
+	UsedBytes     int64  `json:"used_bytes"`
+	FreeBytes     int64  `json:"free_bytes"`
+	BakguardBytes int64  `json:"bakguard_bytes"`
+	Source        string `json:"source,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// QuickCloudConnectRequest performs one-click web browser OAuth setup for Google Drive, OneDrive, or Dropbox.
+type QuickCloudConnectRequest struct {
+	Provider           string `json:"provider"`
+	Name               string `json:"name"`
+	Folder             string `json:"folder"`
+	Encrypt            bool   `json:"encrypt"`
+	AutoSync           bool   `json:"auto_sync"`
+	SetAsPrimary       bool   `json:"set_as_primary"`
+	KeepLocalCopy      bool   `json:"keep_local_copy"`
+	CustomClientID     string `json:"custom_client_id,omitempty"`
+	CustomClientSecret string `json:"custom_client_secret,omitempty"`
+	AccountType        string `json:"account_type,omitempty"`
+	TenantID           string `json:"tenant_id,omitempty"`
+	Scope              string `json:"scope,omitempty"`
+	AutoInstallEngine  bool   `json:"auto_install_engine"`
+}
+
+// QuickCloudConnectResponse summarizes a completed one-click browser cloud connection.
+type QuickCloudConnectResponse struct {
+	Connector     ConnectorView `json:"connector"`
+	Method        string        `json:"method"`
+	Initialized   bool          `json:"initialized"`
+	PrimaryTarget string        `json:"primary_target"`
 }
 
 // RelocateVaultRequest moves the local Agent backup vault to a new directory path.

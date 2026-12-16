@@ -91,6 +91,12 @@ func ResolveScope(raw string) string {
 	}
 }
 
+// HasBuiltinCredentials reports whether a default Google OAuth Client ID is
+// compiled into the binary or provided via BAKGUARD_GDRIVE_CLIENT_ID.
+func HasBuiltinCredentials() bool {
+	return strings.TrimSpace(DefaultClientID) != "" || strings.TrimSpace(os.Getenv("BAKGUARD_GDRIVE_CLIENT_ID")) != ""
+}
+
 func (c OAuthConfig) resolved() OAuthConfig {
 	out := c
 	rawClientID := strings.TrimSpace(c.ClientID)
@@ -98,8 +104,14 @@ func (c OAuthConfig) resolved() OAuthConfig {
 	out.ClientSecret = strings.TrimSpace(c.ClientSecret)
 	if out.ClientID == "" {
 		out.ClientID = strings.TrimSpace(DefaultClientID)
+		if out.ClientID == "" {
+			out.ClientID = strings.TrimSpace(os.Getenv("BAKGUARD_GDRIVE_CLIENT_ID"))
+		}
 		if out.ClientSecret == "" {
 			out.ClientSecret = strings.TrimSpace(DefaultClientSecret)
+			if out.ClientSecret == "" {
+				out.ClientSecret = strings.TrimSpace(os.Getenv("BAKGUARD_GDRIVE_CLIENT_SECRET"))
+			}
 		}
 	}
 	out.Scope = ResolveScope(c.Scope)
@@ -285,7 +297,7 @@ func LoginPKCE(ctx context.Context, cfg OAuthConfig, notifyURL func(authURL stri
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "<!doctype html><html><body><p>BakGuard authorization complete. You may close this window.</p></body></html>")
+		_, _ = io.WriteString(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>BakGuard · 授权成功</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#131417;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}.card{padding:32px 36px;border-radius:18px;background:#1c1d22;border:1px solid rgba(255,255,255,.1);text-align:center;max-width:420px;box-shadow:0 20px 50px rgba(0,0,0,.45)}.badge{width:48px;height:48px;margin:0 auto 14px;border-radius:14px;background:rgba(48,209,88,.16);color:#30d158;display:grid;place-items:center;font-size:24px;font-weight:600}h1{margin:0 0 8px;font-size:19px}p{margin:0;font-size:13.5px;line-height:1.55;color:#a1a1a6}</style></head><body><div class="card"><div class="badge">✓</div><h1>Google Drive 授权成功</h1><p>BakGuard 已自动完成连接，你可以关闭此标签页并返回桌面应用。</p></div></body></html>`)
 		deliver(callbackResult{code: code})
 	})
 

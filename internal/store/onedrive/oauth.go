@@ -3,15 +3,21 @@ package onedrive
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,17 +46,24 @@ const (
 	defaultDeviceCodeExpiresIn = 900
 )
 
-// OAuthConfig configures Microsoft OAuth 2.0 Device Code authentication and token refresh.
+// OAuthConfig configures Microsoft OAuth 2.0 authentication and token refresh.
 type OAuthConfig struct {
 	ClientID      string
 	AccountType   string
 	TenantID      string
 	Scope         string
 	TokenFile     string
+	AuthURL       string
 	DeviceCodeURL string
 	TokenURL      string
 	HTTPClient    *http.Client
 	Sleep         func(ctx context.Context, d time.Duration) error
+}
+
+// HasBuiltinCredentials reports whether a default Microsoft OAuth Client ID is
+// compiled into the binary or provided via BAKGUARD_ONEDRIVE_CLIENT_ID.
+func HasBuiltinCredentials() bool {
+	return strings.TrimSpace(DefaultClientID) != "" || strings.TrimSpace(os.Getenv("BAKGUARD_ONEDRIVE_CLIENT_ID")) != ""
 }
 
 // Token stores OneDrive OAuth 2.0 credentials persisted to disk.
@@ -99,6 +112,9 @@ func (c OAuthConfig) resolved() (OAuthConfig, error) {
 	out.ClientID = strings.TrimSpace(c.ClientID)
 	if out.ClientID == "" {
 		out.ClientID = strings.TrimSpace(DefaultClientID)
+		if out.ClientID == "" {
+			out.ClientID = strings.TrimSpace(os.Getenv("BAKGUARD_ONEDRIVE_CLIENT_ID"))
+		}
 	}
 	out.TenantID = strings.TrimSpace(c.TenantID)
 	out.TokenFile = strings.TrimSpace(c.TokenFile)
@@ -119,6 +135,10 @@ func (c OAuthConfig) resolved() (OAuthConfig, error) {
 		out.Scope = defaultScope
 	}
 
+	out.AuthURL = strings.TrimSpace(c.AuthURL)
+	if out.AuthURL == "" {
+		out.AuthURL = DefaultAuthorityBase + "/" + url.PathEscape(tenant) + "/oauth2/v2.0/authorize"
+	}
 	out.DeviceCodeURL = strings.TrimSpace(c.DeviceCodeURL)
 	if out.DeviceCodeURL == "" {
 		out.DeviceCodeURL = DefaultAuthorityBase + "/" + url.PathEscape(tenant) + "/oauth2/v2.0/devicecode"
@@ -236,6 +256,160 @@ type deviceCodeResponse struct {
 	ExpiresIn               int64  `json:"expires_in"`
 	Interval                int64  `json:"interval"`
 	Message                 string `json:"message"`
+}
+
+// LoginPKCE runs an interactive OAuth 2.0 Authorization Code flow with PKCE (S256)
+// using an ephemeral localhost callback listener on 127.0.0.1:0 so users can
+// authorize OneDrive directly in the browser without typing a device code.
+func LoginPKCE(ctx context.Context, cfg OAuthConfig, notifyURL func(authURL string)) (*Token, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resolved, err := cfg.resolved()
+	if err != nil {
+		return nil, err
+	}
+	if resolved.ClientID == "" {
+		return nil, errors.New("onedrive oauth: client_id is required")
+	}
+	authBase, err := validateHTTPURL(resolved.AuthURL, "auth_url")
+	if err != nil {
+		return nil, fmt.Errorf("onedrive oauth: %w", err)
+	}
+	if _, err := validateHTTPURL(resolved.TokenURL, "token_url"); err != nil {
+		return nil, fmt.Errorf("onedrive oauth: %w", err)
+	}
+
+	verifier, err := randomURLSafeString(48)
+	if err != nil {
+		return nil, fmt.Errorf("onedrive oauth: generate code_verifier: %w", err)
+	}
+	challengeSum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
+
+	state, err := randomURLSafeString(32)
+	if err != nil {
+		return nil, fmt.Errorf("onedrive oauth: generate state: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("onedrive oauth: listen callback: %w", err)
+	}
+	redirectURI := "http://" + ln.Addr().String() + "/callback"
+
+	q := authBase.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", resolved.ClientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("scope", resolved.Scope)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	q.Set("response_mode", "query")
+	q.Set("state", state)
+	authBase.RawQuery = q.Encode()
+
+	type callbackResult struct {
+		code string
+		err  error
+	}
+	resCh := make(chan callbackResult, 1)
+	var once sync.Once
+	deliver := func(res callbackResult) {
+		once.Do(func() {
+			resCh <- res
+		})
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		rq := r.URL.Query()
+		if oauthErr := strings.TrimSpace(rq.Get("error")); oauthErr != "" {
+			desc := strings.TrimSpace(rq.Get("error_description"))
+			msg := oauthErr
+			if desc != "" {
+				msg = oauthErr + ": " + desc
+			}
+			msg = redactText(msg, verifier)
+			http.Error(w, "Authorization failed: "+msg, http.StatusBadRequest)
+			deliver(callbackResult{err: fmt.Errorf("onedrive oauth: authorization error: %s", msg)})
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(rq.Get("state")), []byte(state)) != 1 {
+			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
+			deliver(callbackResult{err: errors.New("onedrive oauth: callback state mismatch")})
+			return
+		}
+		code := strings.TrimSpace(rq.Get("code"))
+		if code == "" {
+			http.Error(w, "Missing authorization code", http.StatusBadRequest)
+			deliver(callbackResult{err: errors.New("onedrive oauth: callback missing code")})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>BakGuard · 授权成功</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#131417;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}.card{padding:32px 36px;border-radius:18px;background:#1c1d22;border:1px solid rgba(255,255,255,.1);text-align:center;max-width:420px;box-shadow:0 20px 50px rgba(0,0,0,.45)}.badge{width:48px;height:48px;margin:0 auto 14px;border-radius:14px;background:rgba(48,209,88,.16);color:#30d158;display:grid;place-items:center;font-size:24px;font-weight:600}h1{margin:0 0 8px;font-size:19px}p{margin:0;font-size:13.5px;line-height:1.55;color:#a1a1a6}</style></head><body><div class="card"><div class="badge">✓</div><h1>OneDrive 授权成功</h1><p>BakGuard 已自动完成连接，你可以关闭此标签页并返回桌面应用。</p></div></body></html>`)
+		deliver(callbackResult{code: code})
+	})
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(ln)
+	}()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		_ = ln.Close()
+		<-serveDone
+	}()
+
+	if notifyURL != nil {
+		notifyURL(authBase.String())
+	}
+
+	var code string
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-resCh:
+		if res.err != nil {
+			return nil, res.err
+		}
+		code = res.code
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", resolved.ClientID)
+	form.Set("code", code)
+	form.Set("redirect_uri", redirectURI)
+	form.Set("code_verifier", verifier)
+	form.Set("scope", resolved.Scope)
+
+	tok, err := exchangeToken(ctx, resolved, form, time.Now, verifier, code)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(tok.Scope) == "" {
+		tok.Scope = resolved.Scope
+	}
+	if resolved.TokenFile != "" {
+		if err := SaveToken(resolved.TokenFile, tok); err != nil {
+			return nil, err
+		}
+	}
+	return tok, nil
+}
+
+func randomURLSafeString(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 // LoginDeviceCode runs the OAuth 2.0 Device Authorization Grant flow (RFC 8628),

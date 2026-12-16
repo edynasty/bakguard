@@ -67,10 +67,7 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
-	binary := strings.TrimSpace(cfg.Binary)
-	if binary == "" {
-		binary = defaultBinary
-	}
+	binary := ResolveBinary(cfg.Binary)
 
 	runner := cfg.Runner
 	if runner == nil {

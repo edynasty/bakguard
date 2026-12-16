@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/appservice"
+	"github.com/edynasty/bakguard/internal/config"
 )
 
 func runPreviewHTTP(addr string, app *App, embeddedAssets embed.FS) error {
@@ -178,6 +179,50 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.MigrateLocation(req)
+	case "SetDefaultRouting":
+		var req appservice.DefaultRoutingRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.SetDefaultRouting(req)
+	case "SaveRoutingRule":
+		var req config.RoutingRule
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.SaveRoutingRule(req)
+	case "DeleteRoutingRule":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.DeleteRoutingRule(req.ID)
+	case "EvaluateRoute":
+		var req appservice.EvaluateRouteRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.EvaluateRoute(req)
+	case "ListLocationQuotas":
+		return app.ListLocationQuotas()
+	case "GetLocationQuota":
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.GetLocationQuota(req.Name)
+	case "QuickCloudConnect":
+		var req appservice.QuickCloudConnectRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.QuickCloudConnect(req)
+	case "InstallAuthEngine":
+		return app.InstallAuthEngine()
 	case "AuthConnectorLogin":
 		var req struct {
 			Name string `json:"name"`
@@ -216,6 +261,18 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.InstallAgentAssets(req)
+	case "UninstallAgentAssets":
+		var req appservice.UninstallAgentRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.UninstallAgentAssets(req)
+	case "ToggleAgentComponent":
+		var req appservice.ToggleAgentComponentRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.ToggleAgentComponent(req)
 	default:
 		return nil, fmt.Errorf("unknown preview api method %q", method)
 	}

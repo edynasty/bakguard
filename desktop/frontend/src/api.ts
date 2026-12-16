@@ -10,14 +10,20 @@ import type {
   ConnectorTypeSpec,
   ConnectorView,
   DiffResult,
+  HarnessResult,
   ListSnapshotsResponse,
+  LocationQuota,
   MigrateLocationRequest,
   MigrateLocationResponse,
   OverviewResponse,
   PlatformInfo,
+  QuickCloudConnectRequest,
+  QuickCloudConnectResponse,
   RelocateVaultRequest,
   RelocateVaultResponse,
   RestoreResult,
+  RouteDecision,
+  RoutingRule,
   SaveSnapshotResponse,
   ScanResponse,
   SnapshotDetailResponse,
@@ -123,6 +129,19 @@ export const api = {
     invoke<RelocateVaultResponse>('RelocateLocalVault', [req], req),
   migrateLocation: (req: MigrateLocationRequest) =>
     invoke<MigrateLocationResponse>('MigrateLocation', [req], req),
+  setDefaultRouting: (req: { primary_target: string; keep_local_copy: boolean; auto_sync_remotes?: string[] }) =>
+    invoke<OverviewResponse>('SetDefaultRouting', [req], req),
+  saveRoutingRule: (rule: RoutingRule) =>
+    invoke<RoutingRule[]>('SaveRoutingRule', [rule], rule),
+  deleteRoutingRule: (id: string) =>
+    invoke<RoutingRule[]>('DeleteRoutingRule', [id], { id }),
+  evaluateRoute: (req: { path: string; project?: string; retention_class?: string; sensitive?: boolean }) =>
+    invoke<RouteDecision>('EvaluateRoute', [req], req),
+  listLocationQuotas: () => invoke<LocationQuota[]>('ListLocationQuotas', []),
+  getLocationQuota: (name: string) => invoke<LocationQuota>('GetLocationQuota', [name], { name }),
+  quickCloudConnect: (req: QuickCloudConnectRequest) =>
+    invoke<QuickCloudConnectResponse>('QuickCloudConnect', [req], req),
+  installAuthEngine: () => invoke<CloudAdapterEnv>('InstallAuthEngine', []),
   authConnectorLogin: (name: string) =>
     invoke<ConnectorAuthStatus>('AuthConnectorLogin', [name], { name }),
   authConnectorLogout: (name: string) =>
@@ -138,9 +157,13 @@ export const api = {
     dry_run: boolean;
   }) => invoke<AdoptResult>('AdoptLegacy', [req], req),
 
-  getAgentStatus: () => invoke<{ results: OverviewResponse['agent_harnesses'] }>('GetAgentStatus', []),
+  getAgentStatus: () => invoke<{ results: HarnessResult[] }>('GetAgentStatus', []),
   installAgentAssets: (req: { harness: string; with_hook: boolean }) =>
-    invoke<{ results: OverviewResponse['agent_harnesses'] }>('InstallAgentAssets', [req], req),
+    invoke<{ results: HarnessResult[] }>('InstallAgentAssets', [req], req),
+  uninstallAgentAssets: (req: { harness: string; skip_hook?: boolean }) =>
+    invoke<{ results: HarnessResult[] }>('UninstallAgentAssets', [req], req),
+  toggleAgentComponent: (req: { harness: string; component: 'rule' | 'skill' | 'hook'; install: boolean }) =>
+    invoke<HarnessResult>('ToggleAgentComponent', [req], req),
 
   pickFile: async (title: string): Promise<string> => {
     const wails = getWailsApp();

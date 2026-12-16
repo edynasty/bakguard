@@ -13,6 +13,7 @@ import (
 
 	"github.com/edynasty/bakguard/internal/agentkit"
 	"github.com/edynasty/bakguard/internal/appservice"
+	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -172,6 +173,46 @@ func (a *App) MigrateLocation(req appservice.MigrateLocationRequest) (*appservic
 	return a.svc.MigrateLocation(a.callCtx(), req)
 }
 
+// SetDefaultRouting configures where Agent backups land by default and whether local blobs are kept.
+func (a *App) SetDefaultRouting(req appservice.DefaultRoutingRequest) (*appservice.OverviewResponse, error) {
+	return a.svc.SetDefaultRouting(a.callCtx(), req)
+}
+
+// SaveRoutingRule adds or updates a custom Agent backup routing rule.
+func (a *App) SaveRoutingRule(rule config.RoutingRule) ([]config.RoutingRule, error) {
+	return a.svc.SaveRoutingRule(a.callCtx(), rule)
+}
+
+// DeleteRoutingRule removes a custom routing rule by ID.
+func (a *App) DeleteRoutingRule(id string) ([]config.RoutingRule, error) {
+	return a.svc.DeleteRoutingRule(a.callCtx(), id)
+}
+
+// EvaluateRoute simulates which routing rule and landing target match a candidate path.
+func (a *App) EvaluateRoute(req appservice.EvaluateRouteRequest) (config.RouteDecision, error) {
+	return a.svc.EvaluateRoute(a.callCtx(), req)
+}
+
+// ListLocationQuotas probes storage capacity across local and all registered remote/cloud locations.
+func (a *App) ListLocationQuotas() ([]appservice.LocationQuota, error) {
+	return a.svc.ListLocationQuotas(a.callCtx())
+}
+
+// GetLocationQuota probes storage capacity for a single named location ("local" or connector name).
+func (a *App) GetLocationQuota(name string) (appservice.LocationQuota, error) {
+	return a.svc.GetLocationQuota(a.callCtx(), name)
+}
+
+// QuickCloudConnect runs 1-click browser OAuth for Google Drive, OneDrive, or Dropbox.
+func (a *App) QuickCloudConnect(req appservice.QuickCloudConnectRequest) (*appservice.QuickCloudConnectResponse, error) {
+	return a.svc.QuickCloudConnect(a.callCtx(), req)
+}
+
+// InstallAuthEngine installs the cloud OAuth helper (rclone) via Homebrew on macOS.
+func (a *App) InstallAuthEngine() (*appservice.CloudAdapterEnv, error) {
+	return a.svc.InstallAuthEngine(a.callCtx())
+}
+
 // AuthConnectorLogin starts OAuth2 login for a Google Drive or OneDrive connector.
 func (a *App) AuthConnectorLogin(name string) (*appservice.ConnectorAuthStatus, error) {
 	return a.svc.AuthConnectorLogin(a.callCtx(), name)
@@ -200,6 +241,16 @@ func (a *App) GetAgentStatus() (*agentkit.StatusResult, error) {
 // InstallAgentAssets installs or updates rules, skill, and optional hook for an AI harness.
 func (a *App) InstallAgentAssets(req appservice.InstallAgentRequest) (*agentkit.InstallResult, error) {
 	return a.svc.InstallAgentAssets(req)
+}
+
+// UninstallAgentAssets removes BakGuard rules, skill, and optional hook for an AI harness.
+func (a *App) UninstallAgentAssets(req appservice.UninstallAgentRequest) (*agentkit.InstallResult, error) {
+	return a.svc.UninstallAgentAssets(req)
+}
+
+// ToggleAgentComponent installs or uninstalls a single asset ("rule", "skill", or "hook") for one harness.
+func (a *App) ToggleAgentComponent(req appservice.ToggleAgentComponentRequest) (*agentkit.HarnessResult, error) {
+	return a.svc.ToggleAgentComponent(req)
 }
 
 // PickFile opens a native OS file picker dialog and returns the selected path.

@@ -186,6 +186,9 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 				ConfigPath:            paths.ConfigFile,
 				DefaultRetentionClass: config.DefaultRetentionClass,
 				MaxFileSize:           config.DefaultMaxFileSize,
+				PrimaryTarget:         "local",
+				KeepLocalCopy:         true,
+				RoutingRules:          []config.RoutingRule{},
 				AutoSyncRemotes:       []string{},
 				DefaultScanDir:        s.defaultScanDir,
 				RecentSnapshots:       []catalog.SnapshotSummary{},
@@ -214,6 +217,9 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 				ConfigPath:            paths.ConfigFile,
 				DefaultRetentionClass: cfg.Defaults.RetentionClass,
 				MaxFileSize:           cfg.Defaults.MaxFileSize,
+				PrimaryTarget:         cfg.EffectivePrimaryTarget(),
+				KeepLocalCopy:         cfg.KeepLocalCopyDefault(),
+				RoutingRules:          nonNilRoutingRules(cfg.RoutingRules),
 				AutoSyncRemotes:       nonNilStrings(cfg.Defaults.AutoSyncRemotes),
 				DefaultScanDir:        s.defaultScanDir,
 				RecentSnapshots:       []catalog.SnapshotSummary{},
@@ -253,6 +259,9 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 		Encrypted:             repo.Encrypted(),
 		DefaultRetentionClass: cfg.Defaults.RetentionClass,
 		MaxFileSize:           cfg.Defaults.MaxFileSize,
+		PrimaryTarget:         cfg.EffectivePrimaryTarget(),
+		KeepLocalCopy:         cfg.KeepLocalCopyDefault(),
+		RoutingRules:          nonNilRoutingRules(cfg.RoutingRules),
 		AutoSyncRemotes:       nonNilStrings(cfg.Defaults.AutoSyncRemotes),
 		RemotesCount:          len(connectors),
 		DefaultScanDir:        s.defaultScanDir,
@@ -444,22 +453,100 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 		reason = "Saved from BakGuard App"
 	}
 
-	m, err := eng.Save(ctx, snapshot.SaveOptions{
+	saveOpts := snapshot.SaveOptions{
 		Path:           target,
 		Reason:         reason,
 		RetentionClass: retClass,
 		Tags:           cleanTags(req.Tags),
 		Actor:          "human",
 		Origin:         "human",
-	})
+	}
+
+	absTarget, _ := filepath.Abs(target)
+	routeIn := config.RouteInput{
+		Path:           absTarget,
+		RetentionClass: string(retClass),
+	}
+	if chk, chkErr := policy.Check(absTarget, nil, time.Now()); chkErr == nil && chk != nil {
+		routeIn.Sensitive = chk.Sensitive
+	}
+	decision := cfg.ResolveRoute(routeIn)
+
+	var m *cas.ManifestV1
+	out := &SaveSnapshotResponse{}
+
+	if decision.PrimaryTarget != "local" && !decision.KeepLocalCopy {
+		rc, ok := cfg.GetRemote(decision.PrimaryTarget)
+		if !ok {
+			return nil, fmt.Errorf("routed primary target %q is not registered", decision.PrimaryTarget)
+		}
+		if routeIn.Sensitive && !rc.Encrypt && !rc.TrustPrivate {
+			return nil, syncer.ErrSensitivePlaintextBlocked
+		}
+		remoteRepo, closeFn, openErr := s.openRemoteRepo(ctx, rc, paths, true)
+		if openErr != nil {
+			return nil, fmt.Errorf("open routed target %q: %w", rc.Name, openErr)
+		}
+		remoteEng := &snapshot.Engine{
+			Repo:        remoteRepo,
+			Catalog:     cat,
+			HostID:      eng.HostID,
+			MaxFileSize: eng.MaxFileSize,
+		}
+		m, err = remoteEng.Save(ctx, saveOpts)
+		if err != nil {
+			closeFn()
+			return nil, err
+		}
+		_ = cat.SetHasLocalBlobs(m.SnapshotID, false)
+		_ = cat.MarkRemote(m.SnapshotID, rc.Name, time.Now().UTC())
+		out.Manifest = m
+
+		var warnings []string
+		for _, repName := range decision.ReplicateTo {
+			repCfg, ok := cfg.GetRemote(repName)
+			if !ok {
+				continue
+			}
+			repRepo, closeRep, repErr := s.openRemoteRepo(ctx, repCfg, paths, true)
+			if repErr != nil {
+				warnings = append(warnings, fmt.Sprintf("%s: %v", repCfg.Name, repErr))
+				continue
+			}
+			rep, pushErr := syncer.Push(ctx, remoteRepo, cat, repRepo, repCfg, syncer.PushOptions{
+				SnapshotIDs:             []string{m.SnapshotID},
+				AllowPlaintextSensitive: false,
+			})
+			closeRep()
+			if pushErr != nil {
+				warnings = append(warnings, fmt.Sprintf("%s: %v", repCfg.Name, pushErr))
+				continue
+			}
+			out.SyncReports = append(out.SyncReports, rep)
+		}
+		closeFn()
+		if len(warnings) > 0 {
+			out.SyncWarning = strings.Join(warnings, "; ")
+		}
+		return out, nil
+	}
+
+	m, err = eng.Save(ctx, saveOpts)
 	if err != nil {
 		return nil, err
 	}
+	out.Manifest = m
 
-	out := &SaveSnapshotResponse{Manifest: m}
-	if req.AutoSync && len(cfg.Defaults.AutoSyncRemotes) > 0 {
+	var pushTargets []string
+	if decision.PrimaryTarget != "local" {
+		pushTargets = append(pushTargets, decision.PrimaryTarget)
+	}
+	if req.AutoSync || decision.PrimaryTarget != "local" {
+		pushTargets = append(pushTargets, decision.ReplicateTo...)
+	}
+	if len(pushTargets) > 0 {
 		var warnings []string
-		for _, remoteName := range cfg.Defaults.AutoSyncRemotes {
+		for _, remoteName := range pushTargets {
 			rc, ok := cfg.GetRemote(remoteName)
 			if !ok {
 				continue
@@ -732,6 +819,43 @@ func (s *Service) InstallAgentAssets(req InstallAgentRequest) (*agentkit.Install
 		Harness:  harness,
 		WithHook: req.WithHook,
 		HomeDir:  home,
+	})
+}
+
+// UninstallAgentAssets removes BakGuard rules, skill, and optional hook for a harness (or "all" / "detected").
+func (s *Service) UninstallAgentAssets(req UninstallAgentRequest) (*agentkit.InstallResult, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	harness := strings.TrimSpace(req.Harness)
+	if harness == "" {
+		return nil, errors.New("harness is required")
+	}
+	return agentkit.Uninstall(agentkit.InstallOptions{
+		Harness:  harness,
+		SkipHook: req.SkipHook,
+		HomeDir:  home,
+	})
+}
+
+// ToggleAgentComponent installs or uninstalls a single component ("rule", "skill", or "hook") for one harness.
+func (s *Service) ToggleAgentComponent(req ToggleAgentComponentRequest) (*agentkit.HarnessResult, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:   strings.TrimSpace(req.Harness),
+		Component: strings.TrimSpace(req.Component),
+		Enable:    req.Install,
+		HomeDir:   home,
 	})
 }
 

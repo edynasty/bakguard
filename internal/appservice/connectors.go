@@ -18,6 +18,7 @@ import (
 	"github.com/edynasty/bakguard/internal/store/gdrive"
 	"github.com/edynasty/bakguard/internal/store/icloud"
 	"github.com/edynasty/bakguard/internal/store/onedrive"
+	rclonestore "github.com/edynasty/bakguard/internal/store/rclone"
 	"github.com/edynasty/bakguard/internal/syncer"
 )
 
@@ -46,17 +47,22 @@ func (s *Service) ListConnectorCatalog() []ConnectorTypeSpec {
 	return out
 }
 
-// DetectCloudAdapters probes macOS iCloud CloudDocs availability and installed rclone remotes.
+// DetectCloudAdapters probes macOS iCloud CloudDocs availability, built-in OAuth,
+// Homebrew availability, and installed rclone remotes.
 func (s *Service) DetectCloudAdapters(ctx context.Context) CloudAdapterEnv {
 	env := CloudAdapterEnv{
-		RcloneRemotes: []string{},
+		RcloneRemotes:        []string{},
+		BrewAvailable:        findBrewBinary() != "",
+		GDriveBuiltinOAuth:   gdrive.HasBuiltinCredentials(),
+		OneDriveBuiltinOAuth: onedrive.HasBuiltinCredentials(),
 	}
 	if _, err := icloud.DiscoverRoot(""); err == nil {
 		env.ICloudAvailable = true
 		env.ICloudContainer = "iCloud Drive / BakGuard"
 	}
-	if bin, err := exec.LookPath("rclone"); err == nil && bin != "" {
+	if bin := rclonestore.FindBinary(); bin != "" {
 		env.RcloneInstalled = true
+		env.RclonePath = bin
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		out, cmdErr := exec.CommandContext(runCtx, bin, "listremotes").Output()
@@ -392,20 +398,18 @@ func (s *Service) AuthConnectorLogin(ctx context.Context, name string) (*Connect
 			}
 		})
 	case "onedrive":
-		_, err = onedrive.LoginDeviceCode(ctx, onedrive.OAuthConfig{
+		_, err = onedrive.LoginPKCE(ctx, onedrive.OAuthConfig{
 			ClientID:    rc.ClientID,
 			AccountType: rc.AccountType,
 			TenantID:    rc.TenantID,
 			Scope:       rc.Scope,
 			TokenFile:   tokenFile,
-		}, func(userCode, verifyURI, message string) {
+		}, func(authURL string) {
 			if emit != nil {
 				emit(AuthPromptEvent{
-					Remote:    rc.Name,
-					Type:      rt,
-					UserCode:  userCode,
-					VerifyURI: verifyURI,
-					Message:   message,
+					Remote:  rc.Name,
+					Type:    rt,
+					AuthURL: authURL,
 				})
 			}
 		})
