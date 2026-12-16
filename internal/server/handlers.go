@@ -16,6 +16,7 @@ import (
 	"github.com/edynasty/bakguard/internal/cas"
 	"github.com/edynasty/bakguard/internal/catalog"
 	"github.com/edynasty/bakguard/internal/crypto"
+	"github.com/edynasty/bakguard/internal/server/ui"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/store"
 )
@@ -93,7 +94,17 @@ func (s *Server) buildHandler() http.Handler {
 	apiMux.HandleFunc("POST /api/v1/admin/reindex", s.requireScope(ScopeAdmin, s.handleReindex))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" {
+		switch r.URL.Path {
+		case "/", "/index.html":
+			serveUIAsset(w, r, "index.html", "text/html; charset=utf-8", true)
+			return
+		case "/assets/app.css":
+			serveUIAsset(w, r, "app.css", "text/css; charset=utf-8", false)
+			return
+		case "/assets/app.js":
+			serveUIAsset(w, r, "app.js", "application/javascript; charset=utf-8", false)
+			return
+		case "/api/v1/health":
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
@@ -110,6 +121,33 @@ func (s *Server) buildHandler() http.Handler {
 		}
 		apiMux.ServeHTTP(w, r.WithContext(withAuthRule(r.Context(), rule)))
 	})
+}
+
+func serveUIAsset(w http.ResponseWriter, r *http.Request, name, contentType string, isHTML bool) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	data, err := ui.Assets.ReadFile(name)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "asset not found")
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-cache")
+	if isHTML {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
 }
 
 func (s *Server) requireScope(scope string, next func(http.ResponseWriter, *http.Request, *compiledTokenRule)) http.HandlerFunc {

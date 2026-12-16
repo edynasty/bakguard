@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,14 @@ type Server struct {
 	wirePlain bool
 	indexExcl indexExclusion
 	handler   http.Handler
+
+	offloadBuilder   OffloadStoreBuilder
+	offloadBuilderMu sync.RWMutex
+	logger           *log.Logger
+	offloadMu        sync.Mutex
+	offloadWG        sync.WaitGroup
+	stopCtx          context.Context
+	stopCancel       context.CancelFunc
 
 	repoMu    sync.RWMutex
 	reindexMu sync.RWMutex
@@ -179,16 +189,30 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 
+	logOut := cfg.LogOutput
+	if logOut == nil {
+		logOut = os.Stderr
+	}
+	offloadBuilder := cfg.OffloadStoreBuilder
+	if offloadBuilder == nil {
+		offloadBuilder = defaultOffloadStoreBuilder
+	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+
 	srv := &Server{
-		cfg:       cfg,
-		store:     st,
-		repo:      repo,
-		catalog:   cat,
-		tokens:    compiledTokens,
-		indexed:   indexed,
-		mode:      mode,
-		wirePlain: wirePlain,
-		indexExcl: computeIndexExclusions(st.Root(), cfg.IndexDB),
+		cfg:            cfg,
+		store:          st,
+		repo:           repo,
+		catalog:        cat,
+		tokens:         compiledTokens,
+		indexed:        indexed,
+		mode:           mode,
+		wirePlain:      wirePlain,
+		indexExcl:      computeIndexExclusions(st.Root(), cfg.IndexDB),
+		offloadBuilder: offloadBuilder,
+		logger:         log.New(logOut, "bakguard-server ", log.LstdFlags|log.LUTC),
+		stopCtx:        stopCtx,
+		stopCancel:     stopCancel,
 	}
 
 	if srv.indexed {
@@ -244,14 +268,33 @@ func (s *Server) Catalog() *catalog.Catalog {
 	return s.catalog
 }
 
-// Close closes the server's SQLite index database cleanly.
+// SetOffloadStoreBuilder overrides the store constructor used for server-to-cloud offload targets.
+func (s *Server) SetOffloadStoreBuilder(fn OffloadStoreBuilder) {
+	s.offloadBuilderMu.Lock()
+	defer s.offloadBuilderMu.Unlock()
+	if fn == nil {
+		s.offloadBuilder = defaultOffloadStoreBuilder
+		return
+	}
+	s.offloadBuilder = fn
+}
+
+// Close stops background offload workers and closes the server's SQLite index database cleanly.
 func (s *Server) Close() error {
 	s.closeMu.Lock()
-	defer s.closeMu.Unlock()
 	if s.closed {
+		s.closeMu.Unlock()
+		s.offloadWG.Wait()
 		return nil
 	}
 	s.closed = true
+	if s.stopCancel != nil {
+		s.stopCancel()
+	}
+	s.closeMu.Unlock()
+
+	s.offloadWG.Wait()
+
 	if s.catalog != nil {
 		return s.catalog.Close()
 	}

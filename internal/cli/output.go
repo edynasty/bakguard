@@ -106,6 +106,7 @@ func (r *secretRegistry) registerConfig(cfg *config.Config) {
 	}
 	r.addFromEnv(cfg.Local.PassphraseEnv)
 	r.addFromEnv("BAKGUARD_PASSPHRASE")
+	r.addFromEnv("BAKGUARD_SERVER_TOKEN")
 	r.addFromEnv("AWS_SECRET_ACCESS_KEY")
 	r.addFromEnv("AWS_SESSION_TOKEN")
 	r.addFromEnv("BAKGUARD_SSH_PASSPHRASE")

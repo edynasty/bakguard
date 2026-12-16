@@ -24,6 +24,7 @@ import (
 	"github.com/edynasty/bakguard/internal/store/onedrive"
 	rclonestore "github.com/edynasty/bakguard/internal/store/rclone"
 	s3store "github.com/edynasty/bakguard/internal/store/s3"
+	"github.com/edynasty/bakguard/internal/store/serverclient"
 	sftpstore "github.com/edynasty/bakguard/internal/store/sftp"
 	"github.com/edynasty/bakguard/internal/store/webdav"
 	"github.com/edynasty/bakguard/internal/syncer"
@@ -196,6 +197,29 @@ func init() {
 			Name:   r.Name,
 			Remote: r.RcloneRemote,
 			Prefix: r.Prefix,
+		})
+	})
+	RegisterStoreBuilder("server", func(_ context.Context, r config.RemoteConfig, _ config.Paths) (store.Store, error) {
+		endpoint := strings.TrimSpace(r.ServerURL)
+		if endpoint == "" {
+			endpoint = strings.TrimSpace(r.Endpoint)
+		}
+		token := envOrEmpty(r.TokenEnv)
+		if token == "" && strings.TrimSpace(r.TokenFile) != "" {
+			raw, err := os.ReadFile(expandTilde(r.TokenFile))
+			if err != nil {
+				return nil, fmt.Errorf("server store: read token_file %q: %w", r.TokenFile, err)
+			}
+			token = strings.TrimSpace(string(raw))
+		}
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv("BAKGUARD_SERVER_TOKEN"))
+		}
+		return serverclient.New(serverclient.Config{
+			Name:        r.Name,
+			Endpoint:    endpoint,
+			BearerToken: token,
+			Prefix:      r.Prefix,
 		})
 	})
 }

@@ -30,6 +30,43 @@ type compiledTokenRule struct {
 	hasAdmin bool
 }
 
+// ParseScopes validates and normalizes a list of Bearer token scopes.
+func ParseScopes(scopes []string) ([]string, error) {
+	norm, _, _, _, err := resolveScopes(scopes)
+	return norm, err
+}
+
+func resolveScopes(scopes []string) (normalized []string, hasRead, hasWrite, hasAdmin bool, err error) {
+	seen := make(map[string]struct{}, len(scopes))
+	for _, s := range scopes {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if norm == "" {
+			continue
+		}
+		switch norm {
+		case ScopeRead:
+			hasRead = true
+		case ScopeWrite:
+			hasRead = true
+			hasWrite = true
+		case ScopeAdmin:
+			hasRead = true
+			hasWrite = true
+			hasAdmin = true
+		default:
+			return nil, false, false, false, fmt.Errorf("unsupported scope %q", s)
+		}
+		if _, ok := seen[norm]; !ok {
+			seen[norm] = struct{}{}
+			normalized = append(normalized, norm)
+		}
+	}
+	if !hasRead && !hasWrite && !hasAdmin {
+		return nil, false, false, false, errors.New("at least one scope is required (read, write, admin)")
+	}
+	return normalized, hasRead, hasWrite, hasAdmin, nil
+}
+
 func compileTokenRules(rules []TokenRule) ([]compiledTokenRule, error) {
 	compiled := make([]compiledTokenRule, 0, len(rules))
 	for i, r := range rules {
@@ -42,27 +79,18 @@ func compileTokenRules(rules []TokenRule) ([]compiledTokenRule, error) {
 			return nil, fmt.Errorf("token rule %d (%q): invalid token_hash hex", i, r.Name)
 		}
 
-		cr := compiledTokenRule{rule: r}
-		copy(cr.digest[:], decoded)
+		_, hasRead, hasWrite, hasAdmin, scopeErr := resolveScopes(r.Scopes)
+		if scopeErr != nil {
+			return nil, fmt.Errorf("token rule %d (%q): %w", i, r.Name, scopeErr)
+		}
 
-		for _, s := range r.Scopes {
-			switch strings.ToLower(strings.TrimSpace(s)) {
-			case ScopeRead:
-				cr.hasRead = true
-			case ScopeWrite:
-				cr.hasRead = true
-				cr.hasWrite = true
-			case ScopeAdmin:
-				cr.hasRead = true
-				cr.hasWrite = true
-				cr.hasAdmin = true
-			default:
-				return nil, fmt.Errorf("token rule %d (%q): unsupported scope %q", i, r.Name, s)
-			}
+		cr := compiledTokenRule{
+			rule:     r,
+			hasRead:  hasRead,
+			hasWrite: hasWrite,
+			hasAdmin: hasAdmin,
 		}
-		if !cr.hasRead && !cr.hasWrite && !cr.hasAdmin {
-			return nil, fmt.Errorf("token rule %d (%q): at least one scope is required", i, r.Name)
-		}
+		copy(cr.digest[:], decoded)
 		compiled = append(compiled, cr)
 	}
 	return compiled, nil

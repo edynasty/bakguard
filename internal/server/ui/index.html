@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BakGuard Vault Console</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">BG</span>
+        <div>
+          <h1 class="brand-title">BakGuard</h1>
+          <p class="brand-subtitle">Self-Hosted Backup &amp; Recovery Console</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="health-pill" class="pill pill-neutral">Checking server...</span>
+        <button id="sign-out-btn" class="btn btn-ghost" type="button" hidden>Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="auth-section" class="auth-wrap">
+      <div class="card auth-card">
+        <h2>Sign in to BakGuard Server</h2>
+        <p class="muted">
+          Enter a Bearer token generated via <code>bakguard server token create</code>.
+          Your token is stored only in <code>sessionStorage</code> for this browser tab.
+        </p>
+        <form id="login-form" class="auth-form">
+          <label class="field-label" for="token-input">Bearer Token</label>
+          <input
+            id="token-input"
+            class="input mono"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="bkg_..."
+            required
+          >
+          <div class="auth-actions">
+            <button id="sign-in-btn" class="btn btn-primary" type="submit">Sign In</button>
+          </div>
+          <p id="auth-error" class="alert alert-error" role="alert" hidden></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="dashboard-section" class="dashboard" hidden>
+      <div id="opaque-banner" class="alert alert-warn" hidden>
+        Server is running in <strong>opaque-relay</strong> mode without a repository decryption key.
+        Encrypted blobs and manifests are relayed safely, while full-text search and manifest inspection are disabled.
+      </div>
+
+      <div id="api-error" class="alert alert-error" role="alert" hidden></div>
+
+      <section aria-label="Storage and deduplication statistics">
+        <div id="stats-grid" class="stats-grid"></div>
+        <div id="class-pills" class="class-pills"></div>
+      </section>
+
+      <section id="search-panel" class="card toolbar-card">
+        <form id="search-form" class="search-form">
+          <div class="field-group field-grow">
+            <label class="field-label" for="filter-q">Search</label>
+            <input
+              id="filter-q"
+              class="input"
+              type="search"
+              placeholder="Search path, project, reason, actor, or tag..."
+            >
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="filter-host">Host</label>
+            <input id="filter-host" class="input mono" type="text" placeholder="host_id">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="filter-project">Project</label>
+            <input id="filter-project" class="input" type="text" placeholder="project">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="filter-class">Class</label>
+            <select id="filter-class" class="input">
+              <option value="">All classes</option>
+              <option value="ephemeral">ephemeral</option>
+              <option value="working">working</option>
+              <option value="milestone">milestone</option>
+              <option value="archive">archive</option>
+            </select>
+          </div>
+          <div class="toolbar-buttons">
+            <button class="btn btn-primary" type="submit">Search</button>
+            <button id="clear-filters-btn" class="btn btn-ghost" type="button">Reset</button>
+            <button id="refresh-btn" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="workspace-grid" class="workspace-grid">
+        <div class="card list-card">
+          <div class="card-header">
+            <h2>Snapshots</h2>
+            <span id="list-status" class="muted">0 snapshots</span>
+          </div>
+          <div class="table-wrap">
+            <table id="snapshots-table" class="snapshots-table">
+              <thead>
+                <tr>
+                  <th>Created</th>
+                  <th>Source &amp; Reason</th>
+                  <th>Host / Project</th>
+                  <th>Class</th>
+                  <th>Size</th>
+                </tr>
+              </thead>
+              <tbody id="snapshots-tbody"></tbody>
+            </table>
+          </div>
+          <div id="empty-state" class="empty-state" hidden>
+            No matching snapshots found.
+          </div>
+        </div>
+
+        <aside id="detail-panel" class="card detail-card" aria-label="Snapshot details" hidden>
+          <div class="card-header">
+            <div>
+              <h2 class="detail-heading">Snapshot Inspector</h2>
+              <p id="detail-id" class="mono muted"></p>
+            </div>
+            <button id="close-detail-btn" class="btn btn-ghost" type="button">Close</button>
+          </div>
+          <div id="detail-sensitivity" class="detail-block" hidden></div>
+          <dl id="detail-meta" class="meta-grid"></dl>
+          <div id="detail-git-wrap" class="detail-block" hidden>
+            <h3>Git Context</h3>
+            <dl id="detail-git" class="meta-grid"></dl>
+          </div>
+          <div id="detail-tags-wrap" class="detail-block" hidden>
+            <h3>Tags</h3>
+            <div id="detail-tags" class="tag-list"></div>
+          </div>
+          <div class="detail-block">
+            <h3>Entries</h3>
+            <div class="table-wrap">
+              <table class="entries-table">
+                <thead>
+                  <tr>
+                    <th>Path</th>
+                    <th>Size</th>
+                    <th>Mode</th>
+                    <th>Digest / Target</th>
+                  </tr>
+                </thead>
+                <tbody id="detail-entries"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

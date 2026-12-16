@@ -117,6 +117,7 @@ func newRootCmdWithApp(app *appContext) *cobra.Command {
 		newVerifyCmd(app),
 		newPruneCmd(app),
 		newGCCmd(app),
+		newServerCmd(app),
 		newAgentCmd(app),
 		newHookCmd(app),
 	)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,21 +24,25 @@ const (
 	DefaultMaxFileSize = config.DefaultMaxFileSize
 	// DefaultGCGraceWindow is the default grace window for server GC.
 	DefaultGCGraceWindow = time.Hour
+	// DefaultOffloadInterval is the default periodic cloud offload interval.
+	DefaultOffloadInterval = 15 * time.Minute
 )
 
 // Config configures the self-hosted BakGuard server.
 type Config struct {
-	ListenAddr    string          `yaml:"listen_addr" json:"listen_addr"`
-	DataDir       string          `yaml:"data_dir" json:"data_dir"`
-	IndexDB       string          `yaml:"index_db" json:"index_db"`
-	TLSCertFile   string          `yaml:"tls_cert_file,omitempty" json:"tls_cert_file,omitempty"`
-	TLSKeyFile    string          `yaml:"tls_key_file,omitempty" json:"tls_key_file,omitempty"`
-	MaxFileSize   int64           `yaml:"max_file_size,omitempty" json:"max_file_size,omitempty"`
-	GCGraceWindow time.Duration   `yaml:"gc_grace_window,omitempty" json:"gc_grace_window,omitempty"`
-	AtRestKeyFile string          `yaml:"at_rest_keyfile,omitempty" json:"at_rest_keyfile,omitempty"`
-	RepoKeyFile   string          `yaml:"repo_keyfile,omitempty" json:"repo_keyfile,omitempty"`
-	Tokens        []TokenRule     `yaml:"tokens,omitempty" json:"tokens,omitempty"`
-	Offload       []OffloadTarget `yaml:"offload,omitempty" json:"offload,omitempty"`
+	ListenAddr          string              `yaml:"listen_addr" json:"listen_addr"`
+	DataDir             string              `yaml:"data_dir" json:"data_dir"`
+	IndexDB             string              `yaml:"index_db" json:"index_db"`
+	TLSCertFile         string              `yaml:"tls_cert_file,omitempty" json:"tls_cert_file,omitempty"`
+	TLSKeyFile          string              `yaml:"tls_key_file,omitempty" json:"tls_key_file,omitempty"`
+	MaxFileSize         int64               `yaml:"max_file_size,omitempty" json:"max_file_size,omitempty"`
+	GCGraceWindow       time.Duration       `yaml:"gc_grace_window,omitempty" json:"gc_grace_window,omitempty"`
+	AtRestKeyFile       string              `yaml:"at_rest_keyfile,omitempty" json:"at_rest_keyfile,omitempty"`
+	RepoKeyFile         string              `yaml:"repo_keyfile,omitempty" json:"repo_keyfile,omitempty"`
+	Tokens              []TokenRule         `yaml:"tokens,omitempty" json:"tokens,omitempty"`
+	Offload             []OffloadTarget     `yaml:"offload,omitempty" json:"offload,omitempty"`
+	OffloadStoreBuilder OffloadStoreBuilder `yaml:"-" json:"-"`
+	LogOutput           io.Writer           `yaml:"-" json:"-"`
 }
 
 // TokenRule configures one Bearer token rule with scopes and optional host isolation.
