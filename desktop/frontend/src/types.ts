@@ -350,6 +350,13 @@ export interface AdoptResult {
   items: AdoptedItem[];
 }
 
+export interface CloudAdapterEnv {
+  icloud_available: boolean;
+  icloud_container?: string;
+  rclone_installed: boolean;
+  rclone_remotes: string[];
+}
+
 export interface AuthPromptEvent {
   remote: string;
   type: string;

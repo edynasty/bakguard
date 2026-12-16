@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/store"
 	"github.com/edynasty/bakguard/internal/store/gdrive"
+	"github.com/edynasty/bakguard/internal/store/icloud"
 	"github.com/edynasty/bakguard/internal/store/onedrive"
 	"github.com/edynasty/bakguard/internal/syncer"
 )
@@ -42,6 +44,32 @@ func (s *Service) ListConnectorCatalog() []ConnectorTypeSpec {
 	out := make([]ConnectorTypeSpec, len(connectorCatalog))
 	copy(out, connectorCatalog)
 	return out
+}
+
+// DetectCloudAdapters probes macOS iCloud CloudDocs availability and installed rclone remotes.
+func (s *Service) DetectCloudAdapters(ctx context.Context) CloudAdapterEnv {
+	env := CloudAdapterEnv{
+		RcloneRemotes: []string{},
+	}
+	if _, err := icloud.DiscoverRoot(""); err == nil {
+		env.ICloudAvailable = true
+		env.ICloudContainer = "iCloud Drive / BakGuard"
+	}
+	if bin, err := exec.LookPath("rclone"); err == nil && bin != "" {
+		env.RcloneInstalled = true
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		out, cmdErr := exec.CommandContext(runCtx, bin, "listremotes").Output()
+		if cmdErr == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				rem := strings.TrimSuffix(strings.TrimSpace(line), ":")
+				if rem != "" {
+					env.RcloneRemotes = append(env.RcloneRemotes, rem)
+				}
+			}
+		}
+	}
+	return env
 }
 
 // ListConnectors returns all configured remotes with sanitized fields and OAuth token status.
@@ -526,6 +554,15 @@ func buildRemoteConfigFromRequest(cfg *config.Config, paths config.Paths, req Co
 		}
 	}
 
+	if rc.Type == "icloud" && rc.Path == "" && rc.Prefix != "" {
+		if root, err := icloud.DiscoverRoot(""); err == nil {
+			cleanPrefix := strings.Trim(strings.TrimSpace(rc.Prefix), "/\\")
+			if cleanPrefix != "" && !strings.Contains(cleanPrefix, "..") {
+				rc.Path = filepath.Join(filepath.Dir(root), filepath.FromSlash(cleanPrefix))
+			}
+		}
+	}
+
 	if rc.KeyFile != "" || rc.PassphraseEnv != "" {
 		rc.Encrypt = true
 	}
@@ -745,6 +782,20 @@ func describeConnectorTarget(r config.RemoteConfig) string {
 			return fmt.Sprintf("Google Drive (%s) / %s", scope, r.Prefix)
 		}
 		return fmt.Sprintf("Google Drive (%s)", scope)
+	case "icloud":
+		if r.Prefix != "" {
+			return fmt.Sprintf("iCloud Drive / %s", strings.Trim(r.Prefix, "/"))
+		}
+		if r.Path != "" {
+			if idx := strings.Index(r.Path, "com~apple~CloudDocs/"); idx >= 0 {
+				rel := strings.TrimPrefix(r.Path[idx+len("com~apple~CloudDocs/"):], "/")
+				if rel != "" {
+					return fmt.Sprintf("iCloud Drive / %s", rel)
+				}
+			}
+			return r.Path
+		}
+		return "iCloud Drive / BakGuard"
 	case "onedrive":
 		acct := r.AccountType
 		if acct == "" {

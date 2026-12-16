@@ -3,6 +3,7 @@ import { api, isWailsRuntime } from '../api';
 import { connectorTypeDesc, connectorTypeLabel, t } from '../i18n';
 import type {
   AuthPromptEvent,
+  CloudAdapterEnv,
   ConnectorSaveRequest,
   ConnectorTestResponse,
   ConnectorTypeSpec,
@@ -10,9 +11,10 @@ import type {
   Locale,
 } from '../types';
 import {
+  AlertIcon,
   CheckCircleIcon,
   CloseIcon,
-  ConnectorCategoryIcon,
+  ConnectorBrandIcon,
   DownloadCloudIcon,
   ExternalLinkIcon,
   FolderIcon,
@@ -26,6 +28,7 @@ import {
 interface Props {
   locale: Locale;
   catalog: ConnectorTypeSpec[];
+  cloudEnv: CloudAdapterEnv;
   connectors: ConnectorView[];
   testResults: Record<string, ConnectorTestResponse>;
   onTestResult: (name: string, res: ConnectorTestResponse) => void;
@@ -39,11 +42,25 @@ interface Props {
 }
 
 function defaultFormForType(type: string): ConnectorSaveRequest {
-  const isCloud = ['icloud', 'gdrive', 'gdrive-sync', 'onedrive', 'onedrive-sync', 'rclone'].includes(type);
+  const isCloud = ['icloud', 'gdrive', 'onedrive', 'rclone'].includes(type);
   const isPrivate = ['server', 'sftp', 'webdav', 's3'].includes(type);
+  const defaultNames: Record<string, string> = {
+    gdrive: 'google-drive',
+    onedrive: 'onedrive',
+    icloud: 'icloud-drive',
+    rclone: 'rclone-cloud',
+    server: 'aio-server',
+    sftp: 'aio-sftp',
+    webdav: 'nas-webdav',
+    s3: 's3-vault',
+    mount: 'nas-mount',
+    local: 'external-ssd',
+  };
   return {
-    name: type === 'server' ? 'aio-server' : type === 'icloud' ? 'icloud-vault' : `${type}-backup`,
+    name: defaultNames[type] || `${type}-backup`,
     type,
+    prefix: ['gdrive', 'onedrive', 'icloud'].includes(type) ? 'BakGuard' : '',
+    path: type === 'rclone' ? 'BakGuard' : '',
     port: type === 'sftp' ? 22 : 0,
     scope: type === 'gdrive' ? 'drive.file' : '',
     account_type: type === 'onedrive' ? 'personal' : '',
@@ -90,9 +107,35 @@ function formFromView(v: ConnectorView): ConnectorSaveRequest {
   };
 }
 
+function protocolTargetLabel(type: string): string {
+  switch (type) {
+    case 'gdrive':
+      return 'Google Drive API v3 (OAuth2)';
+    case 'onedrive':
+      return 'Microsoft Graph API (Device Code)';
+    case 'icloud':
+      return 'Apple CloudDocs Bridge';
+    case 'rclone':
+      return 'rclone Protocol Bridge';
+    case 'server':
+      return 'BakGuard HTTPS CAS API';
+    case 'sftp':
+      return 'SSH / SFTP Protocol';
+    case 'webdav':
+      return 'WebDAV Protocol';
+    case 's3':
+      return 'S3 SigV4 Object API';
+    case 'mount':
+      return 'Mounted SMB / NFS Volume';
+    default:
+      return 'Local Storage Volume';
+  }
+}
+
 export function ConnectorsView({
   locale,
   catalog,
+  cloudEnv,
   connectors,
   testResults,
   onTestResult,
@@ -109,7 +152,9 @@ export function ConnectorsView({
   const [wizardStep, setWizardStep] = useState<'gallery' | 'form'>('gallery');
   const [isEditing, setIsEditing] = useState(false);
   const [editingView, setEditingView] = useState<ConnectorView | null>(null);
-  const [form, setForm] = useState<ConnectorSaveRequest>(defaultFormForType('server'));
+  const [selectedProvider, setSelectedProvider] = useState<string>('gdrive');
+  const [cloudMode, setCloudMode] = useState<'direct' | 'rclone'>('direct');
+  const [form, setForm] = useState<ConnectorSaveRequest>(defaultFormForType('gdrive'));
   const [draftTest, setDraftTest] = useState<ConnectorTestResponse | null>(null);
   const [draftTesting, setDraftTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -121,6 +166,7 @@ export function ConnectorsView({
     setIsEditing(false);
     setEditingView(null);
     setDraftTest(null);
+    setCloudMode('direct');
     setWizardStep('gallery');
     setWizardOpen(true);
   }
@@ -131,6 +177,8 @@ export function ConnectorsView({
     if (found) {
       setIsEditing(true);
       setEditingView(found);
+      setSelectedProvider(found.type);
+      setCloudMode('direct');
       setForm(formFromView(found));
       setDraftTest(null);
       setWizardStep('form');
@@ -223,6 +271,7 @@ export function ConnectorsView({
     setIsEditing(false);
     setEditingView(null);
     setDraftTest(null);
+    setCloudMode('direct');
     setWizardStep('gallery');
     setWizardOpen(true);
   };
@@ -230,17 +279,30 @@ export function ConnectorsView({
   const openEditWizard = (c: ConnectorView) => {
     setIsEditing(true);
     setEditingView(c);
+    setSelectedProvider(c.type);
+    setCloudMode('direct');
     setForm(formFromView(c));
     setDraftTest(null);
     setWizardStep('form');
     setWizardOpen(true);
   };
 
+  const buildEffectiveRequest = (): ConnectorSaveRequest => {
+    if (!isEditing && (selectedProvider === 'gdrive' || selectedProvider === 'onedrive') && cloudMode === 'rclone') {
+      return {
+        ...form,
+        type: 'rclone',
+        path: form.path || form.prefix || 'BakGuard',
+      };
+    }
+    return form;
+  };
+
   const handleDraftTest = async () => {
     setDraftTesting(true);
     setDraftTest(null);
     try {
-      const res = await api.testConnector({ draft: form });
+      const res = await api.testConnector({ draft: buildEffectiveRequest() });
       setDraftTest(res);
     } catch (err) {
       setDraftTest({
@@ -256,13 +318,17 @@ export function ConnectorsView({
     }
   };
 
-  const handleSaveConnector = async () => {
+  const handleSaveConnector = async (triggerOAuthAfter = false) => {
     setSaving(true);
     try {
-      const res = await api.saveConnector(form);
+      const payload = buildEffectiveRequest();
+      const res = await api.saveConnector(payload);
       setWizardOpen(false);
       onNotify(`${res.connector.name} ✓`);
       onChanged();
+      if (triggerOAuthAfter && (payload.type === 'gdrive' || payload.type === 'onedrive')) {
+        void handleOAuthLogin(res.connector.name);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -270,14 +336,29 @@ export function ConnectorsView({
     }
   };
 
-  const categories: { id: 'private_server' | 'cloud' | 'local'; label: string }[] = [
-    { id: 'private_server', label: t(locale, 'catPrivateServer') },
+  // Cloud API adapters first (pure translation layer; hide legacy local-folder sync traps from primary gallery).
+  const galleryCategories: { id: 'cloud' | 'private_server' | 'local'; label: string }[] = [
     { id: 'cloud', label: t(locale, 'catCloud') },
+    { id: 'private_server', label: t(locale, 'catPrivateServer') },
     { id: 'local', label: t(locale, 'catLocal') },
   ];
 
+  const primaryCatalog = catalog.filter(
+    (spec) => spec.type !== 'gdrive-sync' && spec.type !== 'onedrive-sync',
+  );
+
   const updateForm = (patch: Partial<ConnectorSaveRequest>) =>
     setForm((prev) => ({ ...prev, ...patch }));
+
+  const effectiveType =
+    !isEditing && (selectedProvider === 'gdrive' || selectedProvider === 'onedrive') && cloudMode === 'rclone'
+      ? 'rclone'
+      : form.type;
+
+  const showCloudBridgeToggle =
+    !isEditing && (selectedProvider === 'gdrive' || selectedProvider === 'onedrive');
+
+  const isDirectOAuth = effectiveType === 'gdrive' || effectiveType === 'onedrive';
 
   return (
     <div className="content-scroll">
@@ -325,7 +406,7 @@ export function ConnectorsView({
                 <div key={c.name} className="connector-card">
                   <div className="connector-card-top">
                     <div className={`connector-icon ${c.category}`}>
-                      <ConnectorCategoryIcon category={c.category} size={18} />
+                      <ConnectorBrandIcon type={c.type} size={22} />
                     </div>
                     <div className="connector-title-wrap">
                       <div className="connector-name">
@@ -460,18 +541,25 @@ export function ConnectorsView({
         <div className="sheet-backdrop" onClick={() => setWizardOpen(false)}>
           <div className="sheet sheet-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
             <div className="sheet-header">
-              <div>
-                <div className="sheet-title">
-                  {wizardStep === 'gallery'
-                    ? t(locale, 'connWizardSelectTitle')
-                    : isEditing
-                      ? `${t(locale, 'connWizardEditTitle')} · ${connectorTypeLabel(form.type, locale)}`
-                      : `${t(locale, 'connWizardConfigTitle')} · ${connectorTypeLabel(form.type, locale)}`}
-                </div>
-                <div className="sheet-subtitle">
-                  {wizardStep === 'gallery'
-                    ? t(locale, 'connWizardSelectSubtitle')
-                    : connectorTypeDesc(form.type, locale)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {wizardStep === 'form' && (
+                  <div className="connector-icon" style={{ width: 38, height: 38 }}>
+                    <ConnectorBrandIcon type={selectedProvider} size={22} />
+                  </div>
+                )}
+                <div>
+                  <div className="sheet-title">
+                    {wizardStep === 'gallery'
+                      ? t(locale, 'connWizardSelectTitle')
+                      : isEditing
+                        ? `${t(locale, 'connWizardEditTitle')} · ${connectorTypeLabel(selectedProvider, locale)}`
+                        : `${t(locale, 'connWizardConfigTitle')} · ${connectorTypeLabel(selectedProvider, locale)}`}
+                  </div>
+                  <div className="sheet-subtitle">
+                    {wizardStep === 'gallery'
+                      ? t(locale, 'connWizardSelectSubtitle')
+                      : connectorTypeDesc(selectedProvider, locale)}
+                  </div>
                 </div>
               </div>
               <button type="button" className="btn btn-ghost btn-icon" onClick={() => setWizardOpen(false)}>
@@ -482,8 +570,8 @@ export function ConnectorsView({
             <div className="sheet-body">
               {wizardStep === 'gallery' ? (
                 <div>
-                  {categories.map((cat) => {
-                    const specs = catalog.filter((s) => s.category === cat.id);
+                  {galleryCategories.map((cat) => {
+                    const specs = primaryCatalog.filter((s) => s.category === cat.id);
                     return (
                       <div key={cat.id} className="gallery-group">
                         <div className="section-header">
@@ -496,13 +584,15 @@ export function ConnectorsView({
                               type="button"
                               className="gallery-tile"
                               onClick={() => {
+                                setSelectedProvider(spec.type);
+                                setCloudMode('direct');
                                 setForm(defaultFormForType(spec.type));
                                 setDraftTest(null);
                                 setWizardStep('form');
                               }}
                             >
-                              <div className={`connector-icon ${spec.category}`} style={{ width: 34, height: 34 }}>
-                                <ConnectorCategoryIcon category={spec.category} size={16} />
+                              <div className={`connector-icon ${spec.category}`} style={{ width: 38, height: 38 }}>
+                                <ConnectorBrandIcon type={spec.type} size={22} />
                               </div>
                               <div>
                                 <div className="gallery-tile-title">
@@ -521,6 +611,47 @@ export function ConnectorsView({
                 </div>
               ) : (
                 <div className="form-stack">
+                  {/* Translation Layer Pipeline Indicator */}
+                  <div className="pipeline-banner">
+                    <span style={{ color: 'var(--text-secondary)', fontWeight: 550 }}>
+                      {t(locale, 'adapterPipelineLabel')}
+                    </span>
+                    <span className="pipeline-flow">
+                      <span>BakGuard CAS {form.encrypt ? '(AES-256-GCM)' : ''}</span>
+                      <span style={{ color: 'var(--accent)', fontWeight: 700 }}>⇄</span>
+                      <span>{protocolTargetLabel(effectiveType)}</span>
+                    </span>
+                  </div>
+
+                  {/* Direct API vs rclone Bridge toggle for Google Drive & OneDrive */}
+                  {showCloudBridgeToggle && (
+                    <div className="segmented" style={{ width: 'fit-content' }}>
+                      <button
+                        type="button"
+                        className={`seg-btn ${cloudMode === 'direct' ? 'active' : ''}`}
+                        onClick={() => {
+                          setCloudMode('direct');
+                          setDraftTest(null);
+                        }}
+                      >
+                        {t(locale, 'adapterModeDirect')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${cloudMode === 'rclone' ? 'active' : ''}`}
+                        onClick={() => {
+                          setCloudMode('rclone');
+                          setDraftTest(null);
+                          if (!form.rclone_remote && cloudEnv.rclone_remotes.length > 0) {
+                            updateForm({ rclone_remote: cloudEnv.rclone_remotes[0] });
+                          }
+                        }}
+                      >
+                        {t(locale, 'adapterModeRclone')}
+                      </button>
+                    </div>
+                  )}
+
                   <div className="field">
                     <label className="field-label">{t(locale, 'fieldConnName')}</label>
                     <input
@@ -531,8 +662,214 @@ export function ConnectorsView({
                     <span className="field-hint">{t(locale, 'fieldConnNameHint')}</span>
                   </div>
 
-                  {/* Dynamic backend fields */}
-                  {form.type === 'server' && (
+                  {/* iCloud Drive — Automatic CloudDocs Translation Layer (NO local directory picker!) */}
+                  {effectiveType === 'icloud' && (
+                    <>
+                      <div
+                        className={`connector-status-banner ${cloudEnv.icloud_available ? 'ok' : 'err'}`}
+                      >
+                        {cloudEnv.icloud_available ? <CheckCircleIcon size={15} /> : <AlertIcon size={15} />}
+                        <span>
+                          {cloudEnv.icloud_available
+                            ? t(locale, 'icloudAutoReady')
+                            : t(locale, 'icloudNotReady')}
+                        </span>
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t(locale, 'cloudFolderName')}</label>
+                        <input
+                          className="input input-mono"
+                          placeholder="BakGuard"
+                          value={form.prefix || ''}
+                          onChange={(e) => updateForm({ prefix: e.target.value, path: '' })}
+                        />
+                        <span className="field-hint">{t(locale, 'cloudFolderHint')}</span>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Google Drive Direct API */}
+                  {effectiveType === 'gdrive' && (
+                    <>
+                      <div className="inset-group">
+                        <div className="inset-row">
+                          <div className="inset-row-label">
+                            <div className="inset-row-desc">{t(locale, 'oauthSetupGuideGoogle')}</div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              api.openExternalURL('https://console.cloud.google.com/apis/credentials')
+                            }
+                          >
+                            <ExternalLinkIcon size={12} />
+                            {t(locale, 'openConsole')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t(locale, 'fieldClientID')}</label>
+                        <input
+                          className="input input-mono"
+                          placeholder="xxxx.apps.googleusercontent.com"
+                          value={form.client_id || ''}
+                          onChange={(e) => updateForm({ client_id: e.target.value })}
+                        />
+                      </div>
+                      <div className="form-grid-2">
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'fieldClientSecret')}</label>
+                          <input
+                            type="password"
+                            className="input input-mono"
+                            placeholder={editingView?.has_client_secret ? '••••••••' : 'GOCSPX-...'}
+                            value={form.client_secret || ''}
+                            onChange={(e) => updateForm({ client_secret: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'fieldScope')}</label>
+                          <select
+                            className="select"
+                            value={form.scope || 'drive.file'}
+                            onChange={(e) => updateForm({ scope: e.target.value })}
+                          >
+                            <option value="drive.file">drive.file (Visible BakGuard folder)</option>
+                            <option value="drive.appdata">drive.appdata (Hidden AppData)</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t(locale, 'cloudFolderName')}</label>
+                        <input
+                          className="input input-mono"
+                          placeholder="BakGuard"
+                          value={form.prefix || ''}
+                          onChange={(e) => updateForm({ prefix: e.target.value })}
+                        />
+                        <span className="field-hint">{t(locale, 'cloudFolderHint')}</span>
+                      </div>
+                    </>
+                  )}
+
+                  {/* OneDrive Direct API */}
+                  {effectiveType === 'onedrive' && (
+                    <>
+                      <div className="inset-group">
+                        <div className="inset-row">
+                          <div className="inset-row-label">
+                            <div className="inset-row-desc">{t(locale, 'oauthSetupGuideOneDrive')}</div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() =>
+                              api.openExternalURL(
+                                'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
+                              )
+                            }
+                          >
+                            <ExternalLinkIcon size={12} />
+                            {t(locale, 'openConsole')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t(locale, 'fieldClientID')}</label>
+                        <input
+                          className="input input-mono"
+                          placeholder="Azure App Registration Client ID"
+                          value={form.client_id || ''}
+                          onChange={(e) => updateForm({ client_id: e.target.value })}
+                        />
+                      </div>
+                      <div className="form-grid-2">
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'fieldAccountType')}</label>
+                          <select
+                            className="select"
+                            value={form.account_type || 'personal'}
+                            onChange={(e) => updateForm({ account_type: e.target.value })}
+                          >
+                            <option value="personal">Personal (OneDrive)</option>
+                            <option value="business">Work / M365 (SharePoint)</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'fieldTenantID')}</label>
+                          <input
+                            className="input input-mono"
+                            placeholder="common / consumers / <tenant-id>"
+                            value={form.tenant_id || ''}
+                            onChange={(e) => updateForm({ tenant_id: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t(locale, 'cloudFolderName')}</label>
+                        <input
+                          className="input input-mono"
+                          placeholder="BakGuard"
+                          value={form.prefix || ''}
+                          onChange={(e) => updateForm({ prefix: e.target.value })}
+                        />
+                        <span className="field-hint">{t(locale, 'cloudFolderHint')}</span>
+                      </div>
+                    </>
+                  )}
+
+                  {/* rclone Protocol Bridge */}
+                  {effectiveType === 'rclone' && (
+                    <>
+                      {!cloudEnv.rclone_installed ? (
+                        <div className="connector-status-banner err">
+                          <AlertIcon size={15} />
+                          <span>{t(locale, 'rcloneNotInstalled')}</span>
+                        </div>
+                      ) : cloudEnv.rclone_remotes.length > 0 ? (
+                        <div className="field">
+                          <span className="field-hint">{t(locale, 'rcloneDetectedRemotes')}</span>
+                          <div className="rclone-chips">
+                            {cloudEnv.rclone_remotes.map((rem) => (
+                              <button
+                                key={rem}
+                                type="button"
+                                className={`rclone-chip ${form.rclone_remote === rem ? 'active' : ''}`}
+                                onClick={() => updateForm({ rclone_remote: rem })}
+                              >
+                                {rem}:
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div className="form-grid-2">
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'fieldRcloneRemote')}</label>
+                          <input
+                            className="input input-mono"
+                            placeholder={selectedProvider === 'gdrive' ? 'gdrive' : selectedProvider === 'onedrive' ? 'onedrive' : 'dropbox'}
+                            value={form.rclone_remote || ''}
+                            onChange={(e) => updateForm({ rclone_remote: e.target.value })}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">{t(locale, 'cloudFolderName')}</label>
+                          <input
+                            className="input input-mono"
+                            placeholder="BakGuard"
+                            value={form.path || ''}
+                            onChange={(e) => updateForm({ path: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* BakGuard Server */}
+                  {effectiveType === 'server' && (
                     <>
                       <div className="field">
                         <label className="field-label">{t(locale, 'fieldServerURL')}</label>
@@ -558,7 +895,8 @@ export function ConnectorsView({
                     </>
                   )}
 
-                  {form.type === 'sftp' && (
+                  {/* SFTP */}
+                  {effectiveType === 'sftp' && (
                     <>
                       <div className="form-grid-2">
                         <div className="field">
@@ -626,7 +964,8 @@ export function ConnectorsView({
                     </>
                   )}
 
-                  {form.type === 'webdav' && (
+                  {/* WebDAV */}
+                  {effectiveType === 'webdav' && (
                     <>
                       <div className="field">
                         <label className="field-label">{t(locale, 'fieldEndpoint')}</label>
@@ -662,7 +1001,8 @@ export function ConnectorsView({
                     </>
                   )}
 
-                  {form.type === 's3' && (
+                  {/* S3 */}
+                  {effectiveType === 's3' && (
                     <>
                       <div className="form-grid-2">
                         <div className="field">
@@ -729,17 +1069,14 @@ export function ConnectorsView({
                     </>
                   )}
 
-                  {['icloud', 'gdrive-sync', 'onedrive-sync', 'local', 'mount'].includes(form.type) && (
+                  {/* Mounted NAS / External Local Disk (and legacy sync-dir edits only) */}
+                  {['local', 'mount', 'gdrive-sync', 'onedrive-sync'].includes(effectiveType) && (
                     <div className="field">
                       <label className="field-label">{t(locale, 'fieldLocalPath')}</label>
                       <div className="input-row">
                         <input
                           className="input input-mono"
-                          placeholder={
-                            ['icloud', 'gdrive-sync', 'onedrive-sync'].includes(form.type)
-                              ? t(locale, 'fieldLocalPathAuto')
-                              : '/Volumes/NAS/bakguard'
-                          }
+                          placeholder="/Volumes/NAS/bakguard"
                           value={form.path || ''}
                           onChange={(e) => updateForm({ path: e.target.value })}
                         />
@@ -756,111 +1093,6 @@ export function ConnectorsView({
                             {t(locale, 'chooseFolder')}
                           </button>
                         )}
-                      </div>
-                    </div>
-                  )}
-
-                  {form.type === 'gdrive' && (
-                    <>
-                      <div className="field">
-                        <label className="field-label">{t(locale, 'fieldClientID')}</label>
-                        <input
-                          className="input input-mono"
-                          placeholder="xxxx.apps.googleusercontent.com"
-                          value={form.client_id || ''}
-                          onChange={(e) => updateForm({ client_id: e.target.value })}
-                        />
-                      </div>
-                      <div className="form-grid-2">
-                        <div className="field">
-                          <label className="field-label">{t(locale, 'fieldClientSecret')}</label>
-                          <input
-                            type="password"
-                            className="input input-mono"
-                            placeholder={editingView?.has_client_secret ? '••••••••' : 'GOCSPX-...'}
-                            value={form.client_secret || ''}
-                            onChange={(e) => updateForm({ client_secret: e.target.value })}
-                          />
-                        </div>
-                        <div className="field">
-                          <label className="field-label">{t(locale, 'fieldScope')}</label>
-                          <select
-                            className="select"
-                            value={form.scope || 'drive.file'}
-                            onChange={(e) => updateForm({ scope: e.target.value })}
-                          >
-                            <option value="drive.file">drive.file (Visible BakGuard folder)</option>
-                            <option value="drive.appdata">drive.appdata (Hidden AppData)</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div className="field">
-                        <label className="field-label">{t(locale, 'fieldPrefix')}</label>
-                        <input
-                          className="input input-mono"
-                          placeholder="BakGuard"
-                          value={form.prefix || ''}
-                          onChange={(e) => updateForm({ prefix: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {form.type === 'onedrive' && (
-                    <>
-                      <div className="field">
-                        <label className="field-label">{t(locale, 'fieldClientID')}</label>
-                        <input
-                          className="input input-mono"
-                          placeholder="Azure App Registration Client ID"
-                          value={form.client_id || ''}
-                          onChange={(e) => updateForm({ client_id: e.target.value })}
-                        />
-                      </div>
-                      <div className="form-grid-2">
-                        <div className="field">
-                          <label className="field-label">{t(locale, 'fieldAccountType')}</label>
-                          <select
-                            className="select"
-                            value={form.account_type || 'personal'}
-                            onChange={(e) => updateForm({ account_type: e.target.value })}
-                          >
-                            <option value="personal">Personal (OneDrive)</option>
-                            <option value="business">Work / M365 (SharePoint)</option>
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label className="field-label">{t(locale, 'fieldTenantID')}</label>
-                          <input
-                            className="input input-mono"
-                            placeholder="common / consumers / <tenant-id>"
-                            value={form.tenant_id || ''}
-                            onChange={(e) => updateForm({ tenant_id: e.target.value })}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {form.type === 'rclone' && (
-                    <div className="form-grid-2">
-                      <div className="field">
-                        <label className="field-label">{t(locale, 'fieldRcloneRemote')}</label>
-                        <input
-                          className="input input-mono"
-                          placeholder="dropbox"
-                          value={form.rclone_remote || ''}
-                          onChange={(e) => updateForm({ rclone_remote: e.target.value })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label">{t(locale, 'fieldRemotePath')}</label>
-                        <input
-                          className="input input-mono"
-                          placeholder="bakguard"
-                          value={form.path || ''}
-                          onChange={(e) => updateForm({ path: e.target.value })}
-                        />
                       </div>
                     </div>
                   )}
@@ -903,7 +1135,7 @@ export function ConnectorsView({
                         </button>
                       </div>
 
-                      {!['gdrive', 'onedrive'].includes(form.type) && (
+                      {!isDirectOAuth && (
                         <div className="inset-row">
                           <div className="inset-row-label">
                             <div className="inset-row-title">{t(locale, 'optInitRepo')}</div>
@@ -920,7 +1152,7 @@ export function ConnectorsView({
                         </div>
                       )}
 
-                      {['server', 'sftp', 'webdav', 's3'].includes(form.type) && (
+                      {['server', 'sftp', 'webdav', 's3'].includes(effectiveType) && (
                         <div className="inset-row">
                           <div className="inset-row-label">
                             <div className="inset-row-title">{t(locale, 'optTrustPrivate')}</div>
@@ -967,7 +1199,7 @@ export function ConnectorsView({
               )}
 
               <div className="sheet-footer-right">
-                {wizardStep === 'form' && (
+                {wizardStep === 'form' && !isDirectOAuth && (
                   <button
                     type="button"
                     className="btn"
@@ -981,14 +1213,37 @@ export function ConnectorsView({
                   {t(locale, 'cancel')}
                 </button>
                 {wizardStep === 'form' && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={saving || !form.name.trim()}
-                    onClick={handleSaveConnector}
-                  >
-                    {saving ? t(locale, 'savingConnector') : t(locale, 'saveConnectorBtn')}
-                  </button>
+                  <>
+                    {isDirectOAuth ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={saving || !form.name.trim()}
+                          onClick={() => handleSaveConnector(false)}
+                        >
+                          {t(locale, 'saveConnectorBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={saving || !form.name.trim() || !form.client_id?.trim()}
+                          onClick={() => handleSaveConnector(true)}
+                        >
+                          {saving ? t(locale, 'savingConnector') : t(locale, 'saveAndSignInBtn')}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={saving || !form.name.trim()}
+                        onClick={() => handleSaveConnector(false)}
+                      >
+                        {saving ? t(locale, 'savingConnector') : t(locale, 'saveConnectorBtn')}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>

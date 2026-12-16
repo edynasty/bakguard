@@ -8,7 +8,7 @@ import {
 } from '../i18n';
 import type { ConnectorTestResponse, Locale, OverviewResponse } from '../types';
 import {
-  ConnectorCategoryIcon,
+  ConnectorBrandIcon,
   FileIcon,
   FolderIcon,
   LockIcon,
@@ -242,7 +242,7 @@ export function OverviewView({
                     <div key={c.name} className="inset-row">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                         <div className={`connector-icon ${c.category}`} style={{ width: 32, height: 32 }}>
-                          <ConnectorCategoryIcon category={c.category} size={15} />
+                          <ConnectorBrandIcon type={c.type} size={18} />
                         </div>
                         <div className="inset-row-label">
                           <div className="inset-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

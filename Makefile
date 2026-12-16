@@ -20,11 +20,19 @@ build-all:
 
 app:
 	cd desktop && wails build
+	@if [ "$$(uname)" = "Darwin" ]; then \
+		bash desktop/build/darwin/make_icns.sh desktop/build/appicon.png desktop/build/bin/BakGuard.app/Contents/Resources/iconfile.icns; \
+		codesign --force --deep --sign - desktop/build/bin/BakGuard.app; \
+	fi
 
 app-install: app
 	mkdir -p "$(HOME)/Applications"
 	rm -rf "$(HOME)/Applications/BakGuard.app"
 	cp -R desktop/build/bin/BakGuard.app "$(HOME)/Applications/BakGuard.app"
+	@if [ "$$(uname)" = "Darwin" ]; then \
+		touch "$(HOME)/Applications/BakGuard.app"; \
+		/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$(HOME)/Applications/BakGuard.app" || true; \
+	fi
 
 clean:
 	rm -rf bin $(DIST_DIR) desktop/build/bin

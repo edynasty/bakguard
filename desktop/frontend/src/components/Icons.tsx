@@ -287,3 +287,108 @@ export function ConnectorCategoryIcon({
   if (category === 'cloud') return <CloudIcon size={size} />;
   return <HardDriveIcon size={size} />;
 }
+
+export function ConnectorBrandIcon({
+  type,
+  size = 20,
+}: {
+  type: string;
+  size?: number;
+}) {
+  const norm = (type || '').toLowerCase();
+  if (norm === 'gdrive' || norm === 'gdrive-sync') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M8.4 3.5h7.2l6.1 10.6-3.6 6.2H11l3.6-6.2L8.4 3.5z" fill="#FFBA00" />
+        <path d="M8.4 3.5L2.3 14.1l3.6 6.2 6.1-10.6L8.4 3.5z" fill="#00AC47" />
+        <path d="M5.9 20.3h12.2l3.6-6.2H9.5l-3.6 6.2z" fill="#0066DA" />
+      </svg>
+    );
+  }
+  if (norm === 'onedrive' || norm === 'onedrive-sync') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M9.6 7.5a5.3 5.3 0 0 1 9.6 2.3A3.8 3.8 0 0 1 18.8 17H7.2a4.3 4.3 0 0 1-.8-8.5 5.2 5.2 0 0 1 3.2-1z"
+          fill="#0364B8"
+        />
+        <path
+          d="M14.2 10.2a4.2 4.2 0 0 1 4.6 6.8H7.2a3.7 3.7 0 0 1-.4-7.4 4.7 4.7 0 0 1 7.4.6z"
+          fill="#28A8EA"
+        />
+      </svg>
+    );
+  }
+  if (norm === 'icloud') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="bg-icloud-grad" x1="12" y1="5" x2="12" y2="19" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#5AC8FA" />
+            <stop offset="1" stopColor="#007AFF" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M6.8 18.5h10.8a4.2 4.2 0 0 0 .9-8.3 5.7 5.7 0 0 0-10.9-1.3A4.5 4.5 0 0 0 6.8 18.5z"
+          fill="url(#bg-icloud-grad)"
+        />
+      </svg>
+    );
+  }
+  if (norm === 'rclone') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="8.5" cy="12" r="5" stroke="#0EA5E9" strokeWidth="2.1" />
+        <circle cx="15.5" cy="12" r="5" stroke="#38BDF8" strokeWidth="2.1" />
+        <circle cx="12" cy="12" r="1.7" fill="#0EA5E9" />
+      </svg>
+    );
+  }
+  if (norm === 'server') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="6.2" rx="2" fill="#007AFF" fillOpacity="0.18" stroke="#007AFF" strokeWidth="1.7" />
+        <rect x="3" y="13.8" width="18" height="6.2" rx="2" fill="#007AFF" fillOpacity="0.18" stroke="#007AFF" strokeWidth="1.7" />
+        <circle cx="7" cy="7.1" r="1.1" fill="#007AFF" />
+        <circle cx="7" cy="16.9" r="1.1" fill="#34C759" />
+        <path d="M11 7.1h6M11 16.9h6" stroke="#007AFF" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (norm === 'sftp') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="4.5" width="18" height="15" rx="3" fill="#10B981" fillOpacity="0.15" stroke="#10B981" strokeWidth="1.7" />
+        <path d="M7.5 9.5l3 2.5-3 2.5" stroke="#10B981" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12.5 14.5h4" stroke="#10B981" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (norm === 'webdav') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5" fill="#6366F1" fillOpacity="0.14" stroke="#6366F1" strokeWidth="1.7" />
+        <ellipse cx="12" cy="12" rx="3.8" ry="8.5" stroke="#6366F1" strokeWidth="1.5" />
+        <path d="M4 12h16" stroke="#6366F1" strokeWidth="1.5" />
+      </svg>
+    );
+  }
+  if (norm === 's3') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 3.2l8 4.2v9.2l-8 4.2-8-4.2V7.4l8-4.2z" fill="#F59E0B" fillOpacity="0.18" stroke="#F59E0B" strokeWidth="1.7" strokeLinejoin="round" />
+        <path d="M12 11.6l8-4.2M12 11.6L4 7.4M12 11.6v9.2" stroke="#F59E0B" strokeWidth="1.5" />
+      </svg>
+    );
+  }
+  if (norm === 'mount') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="9" rx="2.2" fill="#8E8E93" fillOpacity="0.16" stroke="#8E8E93" strokeWidth="1.7" />
+        <path d="M12 14v4M7 18h10" stroke="#8E8E93" strokeWidth="1.7" strokeLinecap="round" />
+        <circle cx="17" cy="9.5" r="1.1" fill="#34C759" />
+      </svg>
+    );
+  }
+  return <HardDriveIcon size={size} style={{ color: '#8E8E93' }} />;
+}

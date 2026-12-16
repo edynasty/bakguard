@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import type { ConnectorTestResponse, ConnectorView, Locale, NavTab, ThemeMode } from '../types';
 import {
   ClockLayersIcon,
+  ConnectorBrandIcon,
   MoonIcon,
   OverviewIcon,
   PlugIcon,
@@ -125,6 +126,7 @@ export function Sidebar({
                 title={c.target}
               >
                 <span className={`status-dot ${getDotState(c)}`} />
+                <ConnectorBrandIcon type={c.type} size={14} />
                 <span className="sidebar-conn-name">{c.name}</span>
                 <span className="sidebar-conn-type">{c.type}</span>
               </button>

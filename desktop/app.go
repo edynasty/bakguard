@@ -127,6 +127,11 @@ func (a *App) ListConnectorCatalog() []appservice.ConnectorTypeSpec {
 	return a.svc.ListConnectorCatalog()
 }
 
+// DetectCloudAdapters probes macOS iCloud CloudDocs and installed rclone remotes.
+func (a *App) DetectCloudAdapters() appservice.CloudAdapterEnv {
+	return a.svc.DetectCloudAdapters(a.callCtx())
+}
+
 // ListConnectors returns configured sanitized connectors with OAuth status.
 func (a *App) ListConnectors() ([]appservice.ConnectorView, error) {
 	return a.svc.ListConnectors(a.callCtx())

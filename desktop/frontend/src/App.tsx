@@ -12,6 +12,7 @@ import { SnapshotsView } from './components/SnapshotsView';
 import { detectInitialLocale, t } from './i18n';
 import type {
   AuthPromptEvent,
+  CloudAdapterEnv,
   ConnectorTestResponse,
   ConnectorTypeSpec,
   Locale,
@@ -42,6 +43,11 @@ export function App() {
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => resolveTheme(theme));
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [catalog, setCatalog] = useState<ConnectorTypeSpec[]>([]);
+  const [cloudEnv, setCloudEnv] = useState<CloudAdapterEnv>({
+    icloud_available: false,
+    rclone_installed: false,
+    rclone_remotes: [],
+  });
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [searchQuery, setSearchQuery] = useState('');
@@ -69,9 +75,14 @@ export function App() {
 
   const loadOverview = useCallback(async () => {
     try {
-      const [ov, cat] = await Promise.all([api.getOverview(), api.listConnectorCatalog()]);
+      const [ov, cat, env] = await Promise.all([
+        api.getOverview(),
+        api.listConnectorCatalog(),
+        api.detectCloudAdapters(),
+      ]);
       setOverview(ov);
       setCatalog(cat || []);
+      if (env) setCloudEnv(env);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -337,6 +348,7 @@ export function App() {
           <ConnectorsView
             locale={locale}
             catalog={catalog}
+            cloudEnv={cloudEnv}
             connectors={overview.connectors || []}
             testResults={testResults}
             onTestResult={(name, res) =>

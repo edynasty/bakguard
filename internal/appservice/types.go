@@ -268,6 +268,14 @@ type AdoptRequest struct {
 	DryRun         bool     `json:"dry_run"`
 }
 
+// CloudAdapterEnv reports locally available native cloud bridges (macOS iCloud CloudDocs, rclone remotes).
+type CloudAdapterEnv struct {
+	ICloudAvailable bool     `json:"icloud_available"`
+	ICloudContainer string   `json:"icloud_container,omitempty"`
+	RcloneInstalled bool     `json:"rclone_installed"`
+	RcloneRemotes   []string `json:"rclone_remotes"`
+}
+
 // InstallAgentRequest installs or updates AI agent rules/skills/hooks for a harness.
 type InstallAgentRequest struct {
 	Harness  string `json:"harness"`

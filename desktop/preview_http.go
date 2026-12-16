@@ -127,6 +127,8 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 		return map[string]bool{"ok": true}, app.DeleteSnapshot(req.ID)
 	case "ListConnectorCatalog":
 		return app.ListConnectorCatalog(), nil
+	case "DetectCloudAdapters":
+		return app.DetectCloudAdapters(), nil
 	case "ListConnectors":
 		return app.ListConnectors()
 	case "SaveConnector":

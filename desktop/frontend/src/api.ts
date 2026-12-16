@@ -2,6 +2,7 @@ import type {
   AdoptResult,
   AuthPromptEvent,
   CheckPathResponse,
+  CloudAdapterEnv,
   ConnectorAuthStatus,
   ConnectorSaveRequest,
   ConnectorSaveResponse,
@@ -99,6 +100,7 @@ export const api = {
   deleteSnapshot: (id: string) => invoke<void>('DeleteSnapshot', [id], { id }),
 
   listConnectorCatalog: () => invoke<ConnectorTypeSpec[]>('ListConnectorCatalog', []),
+  detectCloudAdapters: () => invoke<CloudAdapterEnv>('DetectCloudAdapters', []),
   listConnectors: () => invoke<ConnectorView[]>('ListConnectors', []),
   saveConnector: (req: ConnectorSaveRequest) =>
     invoke<ConnectorSaveResponse>('SaveConnector', [req], req),
