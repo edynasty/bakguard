@@ -1,7 +1,11 @@
 package main
 
-import "os"
+import (
+	"os"
+
+	"github.com/edynasty/bakguard/internal/cli"
+)
 
 func main() {
-	os.Exit(0)
+	os.Exit(cli.Execute())
 }
