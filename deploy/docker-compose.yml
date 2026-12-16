@@ -1,0 +1,20 @@
+services:
+  bakguard:
+    image: ghcr.io/edynasty/bakguard:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: bakguard-server
+    ports:
+      - "${BAKGUARD_BIND:-127.0.0.1}:8787:8787"
+    volumes:
+      - ./data:/data
+      - ./server.yaml:/etc/bakguard/server.yaml:ro
+      # Optional: mount keyfiles / credentials (chmod 0600, owned by uid 1000)
+      # - ./credentials:/etc/bakguard/credentials:ro
+    # Optional: pass secrets for cloud offload / passphrases via environment
+    # environment:
+    #   - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+    #   - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+    #   - BAKGUARD_OFFLOAD_PASSPHRASE=${BAKGUARD_OFFLOAD_PASSPHRASE:-}
+    restart: unless-stopped

@@ -1,0 +1,9 @@
+.git
+.worktrees
+.superpowers
+dist
+deploy/data
+deploy/server.yaml
+docs
+*.log
+.DS_Store

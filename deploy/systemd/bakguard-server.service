@@ -1,0 +1,30 @@
+[Unit]
+Description=BakGuard AIO Backup & CAS Server
+Documentation=https://github.com/edynasty/bakguard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bakguard
+Group=bakguard
+ExecStart=/usr/local/bin/bakguard server start --config /etc/bakguard/server.yaml
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/bakguard
+ReadOnlyPaths=/etc/bakguard
+
+[Install]
+WantedBy=multi-user.target
