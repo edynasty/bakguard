@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -900,4 +902,709 @@ func TestLoadServerConfigRestartAtRestAndGC(t *testing.T) {
 		t.Fatalf("unexpected GCResult: %+v", gcRes)
 	}
 	_ = ctx
+}
+
+func TestServerRound1CriticalAndImportantFixes(t *testing.T) {
+	ctx := context.Background()
+
+	_, readHash, err := server.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTok, writeHash, err := server.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminTok, adminHash, err := server.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostATok, hostAHash, err := server.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostAAdminTok, hostAAdminHash, err := server.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rules := []server.TokenRule{
+		{Name: "reader", TokenHash: readHash, Scopes: []string{"read"}},
+		{Name: "writer", TokenHash: writeHash, Scopes: []string{"read", "write"}},
+		{Name: "admin", TokenHash: adminHash, Scopes: []string{"admin"}},
+		{Name: "host-a-rw", TokenHash: hostAHash, Scopes: []string{"read", "write"}, HostPrefix: "host-a"},
+		{Name: "host-a-admin", TokenHash: hostAAdminHash, Scopes: []string{"admin"}, HostPrefix: "host-a"},
+	}
+
+	t.Run("ObjectsIsolationAndReservedKeys", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		// Reserved paths must be blocked even for unrestricted admin token.
+		for _, reserved := range []string{
+			"repo.json",
+			"locks/gc-active.json",
+			"blobs/anything",
+			"blobs/sha256/ab/cd/test-object",
+			"manifests/host-a/snap.json",
+			"server-index.db",
+			"server-index.db-wal",
+		} {
+			resp, _ := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/objects/"+reserved, adminTok, []byte("x"), "application/octet-stream")
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("PUT /objects/%s status = %d, want 403", reserved, resp.StatusCode)
+			}
+			respGet, _ := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/objects/"+reserved, adminTok, nil, "")
+			if respGet.StatusCode != http.StatusForbidden {
+				t.Fatalf("GET /objects/%s status = %d, want 403", reserved, respGet.StatusCode)
+			}
+		}
+
+		// Admin creates unscoped and host-b objects.
+		resp, _ := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/objects/global/note.txt", adminTok, []byte("g"), "application/octet-stream")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin PUT /objects/global/note.txt = %d", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/objects/host-b/note.txt", adminTok, []byte("b"), "application/octet-stream")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin PUT /objects/host-b/note.txt = %d", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/objects/host-ab/note.txt", adminTok, []byte("ab"), "application/octet-stream")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin PUT /objects/host-ab/note.txt = %d", resp.StatusCode)
+		}
+
+		// host-a token can write/read strictly under host-a/ and cannot access host-b/, host-ab/, or global/.
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/objects/host-a/note.txt", hostATok, []byte("a"), "application/octet-stream")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("hostA PUT own object = %d", resp.StatusCode)
+		}
+		for _, forbidden := range []string{"global/note.txt", "host-b/note.txt", "host-ab/note.txt"} {
+			for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete} {
+				var body []byte
+				if m == http.MethodPut {
+					body = []byte("x")
+				}
+				resp, _ := doJSONReq(t, hc, m, ts.URL+"/api/v1/objects/"+forbidden, hostATok, body, "application/octet-stream")
+				if resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("hostA %s /objects/%s status = %d, want 403", m, forbidden, resp.StatusCode)
+				}
+			}
+		}
+
+		// List prefix outside host-a/ rejected (403); unfiltered list returns only host-a/ objects.
+		resp, _ = doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/objects?prefix=host-b/", hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("hostA GET /objects?prefix=host-b/ status = %d, want 403", resp.StatusCode)
+		}
+		resp, raw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/objects", hostATok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("hostA GET /objects status = %d", resp.StatusCode)
+		}
+		var listRes struct {
+			Objects []struct {
+				Key string `json:"Key"`
+			} `json:"objects"`
+		}
+		if err := json.Unmarshal(raw, &listRes); err != nil {
+			t.Fatal(err)
+		}
+		if len(listRes.Objects) != 1 || listRes.Objects[0].Key != "host-a/note.txt" {
+			t.Fatalf("hostA /objects = %+v, want only host-a/note.txt", listRes.Objects)
+		}
+	})
+
+	t.Run("BlobHostIsolationAndDeleteAdminOnlyAndStats", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		blobAWire, blobASHA := makePlainBKG1(t, []byte("host-a-secret-payload"))
+		blobBWire, blobBSHA := makePlainBKG1(t, bytes.Repeat([]byte("B"), 4096))
+
+		for sha, wire := range map[string][]byte{blobASHA: blobAWire, blobBSHA: blobBWire} {
+			resp, raw := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/blobs/"+sha, writeTok, wire, "application/octet-stream")
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("PUT blob %s = %d (%s)", sha, resp.StatusCode, raw)
+			}
+		}
+
+		snapA := cas.ManifestV1{
+			SchemaVersion:  1,
+			SnapshotID:     "01K5X8M4R9A2B3C4D5E6F7G8A1",
+			CreatedAt:      time.Now().UTC(),
+			HostID:         "host-a-1",
+			SourcePath:     "/a",
+			SourceType:     "file",
+			RetentionClass: cas.RetentionWorking,
+			ContentHash:    "sha256:" + blobASHA,
+			TotalSize:      21,
+			FileCount:      1,
+			Entries:        []cas.Entry{{RelPath: "a", Size: 21, SHA256: blobASHA, ModTime: time.Now().UTC()}},
+		}
+		snapB := cas.ManifestV1{
+			SchemaVersion:  1,
+			SnapshotID:     "01K5X8M4R9A2B3C4D5E6F7G8B1",
+			CreatedAt:      time.Now().UTC(),
+			HostID:         "host-b-1",
+			SourcePath:     "/b",
+			SourceType:     "file",
+			RetentionClass: cas.RetentionWorking,
+			ContentHash:    "sha256:" + blobBSHA,
+			TotalSize:      4096,
+			FileCount:      1,
+			Entries:        []cas.Entry{{RelPath: "b", Size: 4096, SHA256: blobBSHA, ModTime: time.Now().UTC()}},
+		}
+		for _, snap := range []cas.ManifestV1{snapA, snapB} {
+			b, _ := json.Marshal(snap)
+			resp, raw := doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, b, "application/json")
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("POST snap %s = %d (%s)", snap.SnapshotID, resp.StatusCode, raw)
+			}
+		}
+
+		// DELETE /api/v1/blobs/{sha} restricted to ScopeAdmin with empty HostPrefix.
+		for name, tok := range map[string]string{
+			"write":      writeTok,
+			"host-a-rw":  hostATok,
+			"host-a-adm": hostAAdminTok,
+		} {
+			resp, _ := doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/blobs/"+blobASHA, tok, nil, "")
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s token DELETE /blobs status = %d, want 403", name, resp.StatusCode)
+			}
+		}
+
+		// host-a token GET /api/v1/blobs lists only host-a's blob.
+		resp, raw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/blobs", hostATok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("hostA GET /blobs status = %d (%s)", resp.StatusCode, raw)
+		}
+		var blobList struct {
+			Objects []struct {
+				Key string `json:"Key"`
+			} `json:"objects"`
+		}
+		if err := json.Unmarshal(raw, &blobList); err != nil {
+			t.Fatal(err)
+		}
+		wantKeyA, _ := cas.BlobKey(blobASHA)
+		if len(blobList.Objects) != 1 || blobList.Objects[0].Key != wantKeyA {
+			t.Fatalf("hostA GET /blobs = %+v, want only %s", blobList.Objects, wantKeyA)
+		}
+
+		// host-a token cannot HEAD/GET host-b's blob, can HEAD/GET host-a's blob.
+		resp, _ = doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/blobs/"+blobBSHA, hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("hostA GET hostB blob status = %d, want 403 or 404", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodHead, ts.URL+"/api/v1/blobs/"+blobBSHA, hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("hostA HEAD hostB blob status = %d, want 403 or 404", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/blobs/"+blobASHA, hostATok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("hostA GET own blob status = %d, want 200", resp.StatusCode)
+		}
+
+		// Important 6: GET /api/v1/stats for host-a must not leak global blob count or disk size.
+		resp, globalRaw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/stats", adminTok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatal(resp.StatusCode)
+		}
+		resp, scopedRaw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/stats", hostATok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatal(resp.StatusCode)
+		}
+		var globalStats, scopedStats server.StatsResponse
+		_ = json.Unmarshal(globalRaw, &globalStats)
+		_ = json.Unmarshal(scopedRaw, &scopedStats)
+		if globalStats.UniqueBlobCount != 2 || scopedStats.UniqueBlobCount != 1 {
+			t.Fatalf("stats unique blob count leak: global=%d scoped=%d", globalStats.UniqueBlobCount, scopedStats.UniqueBlobCount)
+		}
+		if scopedStats.BlobDiskSize != int64(len(blobAWire)) || scopedStats.BlobDiskSize >= globalStats.BlobDiskSize {
+			t.Fatalf("stats blob_disk_size leak: scoped=%d global=%d want=%d", scopedStats.BlobDiskSize, globalStats.BlobDiskSize, len(blobAWire))
+		}
+
+		// Unrestricted admin CAN delete blob.
+		resp, _ = doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/blobs/"+blobBSHA, adminTok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unrestricted admin DELETE /blobs status = %d, want 200", resp.StatusCode)
+		}
+	})
+
+	t.Run("OpaqueRelayHostPrefixDeniesBlobs", func(t *testing.T) {
+		encDir := t.TempDir()
+		st, err := local.New("aio", "local", encDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dek, _, _ := crypto.GenerateDEK()
+		if _, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: true, DEK: dek}); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.New(server.Config{DataDir: encDir, Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		fakeSHA := strings.Repeat("a", 64)
+		resp, _ := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/blobs", hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("opaque relay hostPrefix GET /blobs status = %d, want 403", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/blobs/"+fakeSHA, hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("opaque relay hostPrefix GET /blobs/{sha} status = %d, want 403", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodHead, ts.URL+"/api/v1/blobs/"+fakeSHA, hostATok, nil, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("opaque relay hostPrefix HEAD /blobs/{sha} status = %d, want 403", resp.StatusCode)
+		}
+	})
+
+	t.Run("CrossHostSnapshotIDHijackBlocked", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		sharedID := "01K5X8M4R9A2B3C4D5E6F7HIJK"
+		orig := cas.ManifestV1{
+			SchemaVersion:  1,
+			SnapshotID:     sharedID,
+			CreatedAt:      time.Now().UTC(),
+			HostID:         "host-b-victim",
+			SourcePath:     "/victim",
+			SourceType:     "file",
+			RetentionClass: cas.RetentionArchive,
+			ContentHash:    "sha256:" + strings.Repeat("b", 64),
+			TotalSize:      10,
+			FileCount:      1,
+		}
+		origBytes, _ := json.Marshal(orig)
+		resp, raw := doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, origBytes, "application/json")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("seed victim snapshot = %d (%s)", resp.StatusCode, raw)
+		}
+
+		// Attacker with host-a token tries POST /snapshots and PUT /manifests/host-a-evil/<sharedID>.
+		evilA := orig
+		evilA.HostID = "host-a-evil"
+		evilA.SourcePath = "/hijacked"
+		evilABytes, _ := json.Marshal(evilA)
+
+		resp, _ = doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", hostATok, evilABytes, "application/json")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("hostA hijack POST /snapshots status = %d, want 403", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/manifests/host-a-evil/"+sharedID, hostATok, evilABytes, "application/json")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("hostA hijack PUT /manifests status = %d, want 403", resp.StatusCode)
+		}
+
+		// Even unrestricted write token cannot hijack or delete host-b's catalog row via host-c.
+		evilC := orig
+		evilC.HostID = "host-c-other"
+		evilCBytes, _ := json.Marshal(evilC)
+		resp, _ = doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, evilCBytes, "application/json")
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("cross-host collision POST /snapshots status = %d, want 409", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/manifests/host-c-other/"+sharedID, writeTok, evilCBytes, "application/json")
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("cross-host collision PUT /manifests status = %d, want 409", resp.StatusCode)
+		}
+		resp, _ = doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/manifests/host-c-other/"+sharedID, writeTok, nil, "")
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("cross-host collision DELETE /manifests status = %d, want 409", resp.StatusCode)
+		}
+
+		// Verify victim snapshot remains intact.
+		resp, raw = doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/snapshots/"+sharedID, adminTok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET victim snapshot = %d (%s)", resp.StatusCode, raw)
+		}
+		var got cas.ManifestV1
+		_ = json.Unmarshal(raw, &got)
+		if got.HostID != "host-b-victim" || got.SourcePath != "/victim" {
+			t.Fatalf("victim snapshot mutated: %+v", got)
+		}
+	})
+
+	t.Run("RepoPutDeleteHardening", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		origCfg := srv.Repo().Config()
+		updatedCfg := origCfg
+		updatedCfg.RepoID = "updated-repo-id"
+		updatedBytes, _ := json.Marshal(updatedCfg)
+
+		// Write token and host-scoped admin token rejected on PUT/DELETE /repo.
+		for _, tok := range []string{writeTok, hostAAdminTok} {
+			resp, _ := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/repo", tok, updatedBytes, "application/json")
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("PUT /repo with non-global-admin status = %d, want 403", resp.StatusCode)
+			}
+			respDel, _ := doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/repo", tok, nil, "")
+			if respDel.StatusCode != http.StatusForbidden {
+				t.Fatalf("DELETE /repo with non-global-admin status = %d, want 403", respDel.StatusCode)
+			}
+		}
+
+		// Admin cannot DELETE initialized repo.json.
+		respDel, _ := doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/repo", adminTok, nil, "")
+		if respDel.StatusCode != http.StatusForbidden && respDel.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("admin DELETE /repo status = %d, want 403 or 405", respDel.StatusCode)
+		}
+
+		// Invalid schema or non-JSON rejected with 400.
+		resp, _ := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/repo", adminTok, []byte("not-json"), "application/octet-stream")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PUT /repo non-json status = %d, want 400", resp.StatusCode)
+		}
+		badSchema := origCfg
+		badSchema.SchemaVersion = 99
+		badSchemaBytes, _ := json.Marshal(badSchema)
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/repo", adminTok, badSchemaBytes, "application/json")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PUT /repo bad schema status = %d, want 400", resp.StatusCode)
+		}
+
+		// Changing encryption settings rejected with 409 Conflict.
+		encChange := origCfg
+		encChange.Encryption = cas.EncryptionMeta{Mode: cas.EncryptionModeAES256GCM, KeyID: "0123456789abcdef"}
+		encChangeBytes, _ := json.Marshal(encChange)
+		resp, _ = doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/repo", adminTok, encChangeBytes, "application/json")
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("PUT /repo encryption change status = %d, want 409", resp.StatusCode)
+		}
+
+		// Valid non-encryption metadata update succeeds and updates in-memory Repo().
+		resp, raw := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/repo", adminTok, updatedBytes, "application/json")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /repo valid update status = %d (%s)", resp.StatusCode, raw)
+		}
+		if srv.Repo().Config().RepoID != "updated-repo-id" {
+			t.Fatalf("in-memory Repo().Config().RepoID = %q, want updated-repo-id", srv.Repo().Config().RepoID)
+		}
+	})
+
+	t.Run("NonJSONManifestRejectedInAllIndexedModes", func(t *testing.T) {
+		// Mode 2 plain.
+		srvPlain, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srvPlain.Close() }()
+		tsPlain := httptest.NewServer(srvPlain.Handler())
+		defer tsPlain.Close()
+
+		resp, _ := doJSONReq(t, tsPlain.Client(), http.MethodPut, tsPlain.URL+"/api/v1/manifests/host-a/bad-snap", writeTok, []byte("plain non-json garbage"), "application/octet-stream")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Mode 2 plain PUT non-JSON manifest status = %d, want 400", resp.StatusCode)
+		}
+		if _, err := srvPlain.Reindex(ctx); err != nil {
+			t.Fatalf("Reindex poisoned after rejected non-JSON manifest: %v", err)
+		}
+
+		// Mode 2 at-rest.
+		dek, _, _ := crypto.GenerateDEK()
+		atRestKey := filepath.Join(t.TempDir(), "atrest.key")
+		if err := crypto.SaveKeyFile(atRestKey, dek); err != nil {
+			t.Fatal(err)
+		}
+		srvAtRest, err := server.New(server.Config{DataDir: t.TempDir(), AtRestKeyFile: atRestKey, Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srvAtRest.Close() }()
+		tsAtRest := httptest.NewServer(srvAtRest.Handler())
+		defer tsAtRest.Close()
+
+		resp, _ = doJSONReq(t, tsAtRest.Client(), http.MethodPut, tsAtRest.URL+"/api/v1/manifests/host-a/bad-snap", writeTok, []byte("plain non-json garbage"), "application/octet-stream")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Mode 2 at-rest PUT non-JSON manifest status = %d, want 400", resp.StatusCode)
+		}
+
+		// Mode 1 indexed.
+		encDir := t.TempDir()
+		st, err := local.New("aio", "local", encDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: true, DEK: dek}); err != nil {
+			t.Fatal(err)
+		}
+		srvMode1, err := server.New(server.Config{DataDir: encDir, RepoKeyFile: atRestKey, Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srvMode1.Close() }()
+		tsMode1 := httptest.NewServer(srvMode1.Handler())
+		defer tsMode1.Close()
+
+		manKey, _ := cas.ManifestKey("host-a", "bad-snap")
+		encNonJSON, _ := makeEncryptedBKG1(t, []byte("not json"), dek, manKey)
+		resp, _ = doJSONReq(t, tsMode1.Client(), http.MethodPut, tsMode1.URL+"/api/v1/manifests/host-a/bad-snap", writeTok, encNonJSON, "application/octet-stream")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Mode 1 indexed PUT non-JSON manifest status = %d, want 400", resp.StatusCode)
+		}
+	})
+
+	t.Run("Mode1IndexedManifestDecompressionBomb", func(t *testing.T) {
+		encDir := t.TempDir()
+		dek, _, err := crypto.GenerateDEK()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyPath := filepath.Join(t.TempDir(), "repo.key")
+		if err := crypto.SaveKeyFile(keyPath, dek); err != nil {
+			t.Fatal(err)
+		}
+		st, err := local.New("aio", "local", encDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: true, DEK: dek}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv, err := server.New(server.Config{DataDir: encDir, RepoKeyFile: keyPath, Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		manKey, _ := cas.ManifestKey("host-a", "bomb-manifest")
+		hugePlain := bytes.Repeat([]byte(" "), 33<<20) // 33 MiB > 32 MiB maxJSONBodyBytes, tiny compressed!
+		bombWire, _ := makeEncryptedBKG1(t, hugePlain, dek, manKey)
+		if len(bombWire) > 1<<20 {
+			t.Fatalf("expected compact encrypted bomb, got %d bytes", len(bombWire))
+		}
+		resp, _ := doJSONReq(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/manifests/host-a/bomb-manifest", writeTok, bombWire, "application/octet-stream")
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("PUT encrypted manifest bomb status = %d, want 413", resp.StatusCode)
+		}
+	})
+
+	t.Run("SymlinkedDataDirExcludesIndexDB", func(t *testing.T) {
+		base := t.TempDir()
+		realData := filepath.Join(base, "real-data")
+		if err := os.MkdirAll(realData, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkData := filepath.Join(base, "link-data")
+		if err := os.Symlink(realData, linkData); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+
+		dbPath := filepath.Join(realData, "server-index.db")
+		srv, err := server.New(server.Config{
+			DataDir: linkData,
+			IndexDB: dbPath,
+			Tokens:  rules,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		for _, key := range []string{"server-index.db", "server-index.db-wal", "server-index.db-shm"} {
+			resp, _ := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/objects/"+key, adminTok, nil, "")
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("GET /objects/%s through symlinked DataDir status = %d, want 403", key, resp.StatusCode)
+			}
+		}
+
+		resp, raw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/objects", adminTok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatal(resp.StatusCode)
+		}
+		if strings.Contains(string(raw), "server-index.db") {
+			t.Fatalf("object listing leaked index db: %s", raw)
+		}
+	})
+
+	t.Run("ConcurrentReindexAndMutations", func(t *testing.T) {
+		srv, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		hc := ts.Client()
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				_, _ = srv.Reindex(ctx)
+			}
+		}()
+		for w := 0; w < 3; w++ {
+			w := w
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 10; i++ {
+					id := fmt.Sprintf("01K5X8M4R9A2B3C4D5W%dI%02d", w, i)
+					m := cas.ManifestV1{
+						SchemaVersion:  1,
+						SnapshotID:     id,
+						CreatedAt:      time.Now().UTC(),
+						HostID:         fmt.Sprintf("host-a-%d", w),
+						SourcePath:     "/work/f",
+						SourceType:     "file",
+						RetentionClass: cas.RetentionWorking,
+						ContentHash:    "sha256:" + strings.Repeat("1", 64),
+						TotalSize:      1,
+						FileCount:      1,
+					}
+					b, _ := json.Marshal(m)
+					if i%2 == 0 {
+						resp, _ := doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, b, "application/json")
+						if resp.StatusCode != http.StatusCreated {
+							t.Errorf("concurrent POST snapshot = %d", resp.StatusCode)
+						}
+					} else {
+						resp, _ := doJSONReq(t, hc, http.MethodPut, ts.URL+"/api/v1/manifests/"+m.HostID+"/"+m.SnapshotID, writeTok, b, "application/json")
+						if resp.StatusCode != http.StatusOK {
+							t.Errorf("concurrent PUT manifest = %d", resp.StatusCode)
+						}
+					}
+					if i%5 == 0 {
+						delID := id + "-ephemeral"
+						delM := m
+						delM.SnapshotID = delID
+						delB, _ := json.Marshal(delM)
+						_, _ = doJSONReq(t, hc, http.MethodPost, ts.URL+"/api/v1/snapshots", writeTok, delB, "application/json")
+						respDel, _ := doJSONReq(t, hc, http.MethodDelete, ts.URL+"/api/v1/snapshots/"+delID, writeTok, nil, "")
+						if respDel.StatusCode != http.StatusOK {
+							t.Errorf("concurrent DELETE snapshot = %d", respDel.StatusCode)
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		// All 30 snapshots must survive and be indexed.
+		resp, raw := doJSONReq(t, hc, http.MethodGet, ts.URL+"/api/v1/snapshots", adminTok, nil, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatal(resp.StatusCode)
+		}
+		var listRes struct {
+			Snapshots []catalog.SnapshotSummary `json:"snapshots"`
+		}
+		_ = json.Unmarshal(raw, &listRes)
+		if len(listRes.Snapshots) != 30 {
+			t.Fatalf("after concurrent mutations+reindex got %d snapshots, want 30", len(listRes.Snapshots))
+		}
+	})
+
+	t.Run("AtRestCorruptBlobAbortsHTTPStream", func(t *testing.T) {
+		dek, _, err := crypto.GenerateDEK()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyPath := filepath.Join(t.TempDir(), "atrest.key")
+		if err := crypto.SaveKeyFile(keyPath, dek); err != nil {
+			t.Fatal(err)
+		}
+		dataDir := t.TempDir()
+		srv, err := server.New(server.Config{
+			DataDir:       dataDir,
+			AtRestKeyFile: keyPath,
+			Tokens:        rules,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		// Multi-chunk (>1 MiB) pseudo-random incompressible payload so headers and first chunk
+		// flush over HTTP before the corrupted final chunk triggers mid-stream abort.
+		multiChunk := make([]byte, crypto.DefaultChunkSize+64*1024)
+		for i := range multiChunk {
+			multiChunk[i] = byte((i*31 + i/257) & 0xff)
+		}
+		smallChunk := bytes.Repeat([]byte("corrupt-stream-check-"), 200)
+
+		for _, tc := range []struct {
+			name    string
+			payload []byte
+		}{
+			{name: "small", payload: smallChunk},
+			{name: "multichunk", payload: multiChunk},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wire, shaHex := makePlainBKG1(t, tc.payload)
+				resp, raw := doJSONReq(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/blobs/"+shaHex, writeTok, wire, "application/octet-stream")
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("PUT blob = %d (%s)", resp.StatusCode, raw)
+				}
+
+				blobKey, _ := cas.BlobKey(shaHex)
+				diskPath := filepath.Join(dataDir, filepath.FromSlash(blobKey))
+				diskBytes, err := os.ReadFile(diskPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				diskBytes[len(diskBytes)-1] ^= 0xff
+				if err := os.WriteFile(diskPath, diskBytes, 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/blobs/"+shaHex, nil)
+				req.Header.Set("Authorization", "Bearer "+writeTok)
+				getResp, doErr := ts.Client().Do(req)
+				if doErr != nil {
+					// Pre-header abort (connection closed cleanly as error).
+					return
+				}
+				defer func() { _ = getResp.Body.Close() }()
+				if getResp.StatusCode == http.StatusOK {
+					if _, readErr := io.ReadAll(getResp.Body); readErr == nil {
+						t.Fatal("expected HTTP stream read error when at-rest blob is corrupted on disk, got clean EOF")
+					}
+				}
+			})
+		}
+	})
 }

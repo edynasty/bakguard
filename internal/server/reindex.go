@@ -16,14 +16,15 @@ func (s *Server) Reindex(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if !s.indexed || s.repo == nil || s.catalog == nil {
+	repo := s.currentRepo()
+	if !s.indexed || repo == nil || s.catalog == nil {
 		return 0, ErrOpaqueMode
 	}
 
 	s.reindexMu.Lock()
 	defer s.reindexMu.Unlock()
 
-	mKeys, err := s.repo.ListManifestKeys(ctx)
+	mKeys, err := repo.ListManifestKeys(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("reindex: list manifests: %w", err)
 	}
@@ -37,7 +38,7 @@ func (s *Server) Reindex(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return count, err
 		}
-		m, err := s.repo.GetManifestByKey(ctx, mk.Key)
+		m, err := repo.GetManifestByKey(ctx, mk.Key)
 		if err != nil {
 			return count, fmt.Errorf("reindex: load manifest %s: %w", mk.Key, err)
 		}

@@ -1,12 +1,16 @@
 package serverclient_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/edynasty/bakguard/internal/cas"
 	"github.com/edynasty/bakguard/internal/catalog"
@@ -48,6 +52,7 @@ func TestServerClientContractAndSearch(t *testing.T) {
 			Name:        "aio-server",
 			Endpoint:    ts.URL,
 			BearerToken: rwTok,
+			Prefix:      "contract-ns",
 			HTTPClient:  ts.Client(),
 		})
 		if err != nil {
@@ -304,6 +309,85 @@ func TestServerClientContractAndSearch(t *testing.T) {
 		ver, err := engB.Verify(ctx, snap.SnapshotID)
 		if err != nil || ver.FailedSnapshots != 0 {
 			t.Fatalf("Verify pulled snapshot failed: %v (%+v)", err, ver)
+		}
+	})
+
+	t.Run("SpecialCharactersNoDoubleEscape", func(t *testing.T) {
+		srv, err := server.New(server.Config{
+			DataDir: t.TempDir(),
+			Tokens: []server.TokenRule{
+				{Name: "rw", TokenHash: rwHash, Scopes: []string{"read", "write"}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		client, err := serverclient.New(serverclient.Config{
+			Name:        "escape-check",
+			Endpoint:    ts.URL,
+			BearerToken: rwTok,
+			HTTPClient:  ts.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		specialKey := "notes/100% draft #1?.txt"
+		payload := []byte("special key content")
+		if err := client.Put(ctx, specialKey, bytes.NewReader(payload), int64(len(payload))); err != nil {
+			t.Fatalf("Put specialKey: %v", err)
+		}
+		rc, err := client.Get(ctx, specialKey)
+		if err != nil {
+			t.Fatalf("Get specialKey: %v", err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("Get specialKey = %q (err=%v), want %q", got, err, payload)
+		}
+		info, err := client.Stat(ctx, specialKey)
+		if err != nil || info.Key != specialKey {
+			t.Fatalf("Stat specialKey = %+v (err=%v)", info, err)
+		}
+		listed, err := client.List(ctx, "notes/")
+		if err != nil || len(listed) != 1 || listed[0].Key != specialKey {
+			t.Fatalf("List specialKey = %+v (err=%v)", listed, err)
+		}
+		if err := client.Delete(ctx, specialKey); err != nil {
+			t.Fatalf("Delete specialKey: %v", err)
+		}
+
+		// Snapshot ID / host with spaces, %, # via manifests & GetSnapshot.
+		snapID := "snap 100%#tag"
+		hostID := "host 100%#a"
+		m := cas.ManifestV1{
+			SchemaVersion:  1,
+			SnapshotID:     snapID,
+			CreatedAt:      time.Now().UTC(),
+			HostID:         hostID,
+			SourcePath:     "/work/file",
+			SourceType:     "file",
+			RetentionClass: cas.RetentionWorking,
+			ContentHash:    "sha256:" + strings.Repeat("c", 64),
+			TotalSize:      5,
+			FileCount:      1,
+		}
+		rawM, _ := json.Marshal(m)
+		manKey, err := cas.ManifestKey(hostID, snapID)
+		if err != nil {
+			t.Fatalf("ManifestKey: %v", err)
+		}
+		if err := client.Put(ctx, manKey, bytes.NewReader(rawM), int64(len(rawM))); err != nil {
+			t.Fatalf("Put special manifest: %v", err)
+		}
+		gotM, err := client.GetSnapshot(ctx, snapID)
+		if err != nil || gotM.SnapshotID != snapID || gotM.HostID != hostID {
+			t.Fatalf("GetSnapshot special = %+v (err=%v)", gotM, err)
 		}
 	})
 }

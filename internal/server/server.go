@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,21 +24,27 @@ var ErrOpaqueMode = errors.New("server: operation unavailable in opaque-relay mo
 
 // Server serves the BakGuard HTTP API v1 over a local CAS directory and SQLite FTS5 index.
 type Server struct {
-	cfg           Config
-	store         *local.Store
-	repo          *cas.Repo
-	catalog       *catalog.Catalog
-	tokens        []compiledTokenRule
-	indexed       bool
-	mode          string
-	wirePlain     bool
-	indexRelNames []string
-	handler       http.Handler
+	cfg       Config
+	store     *local.Store
+	repo      *cas.Repo
+	catalog   *catalog.Catalog
+	tokens    []compiledTokenRule
+	indexed   bool
+	mode      string
+	wirePlain bool
+	indexExcl indexExclusion
+	handler   http.Handler
 
-	reindexMu sync.Mutex
+	repoMu    sync.RWMutex
+	reindexMu sync.RWMutex
 	gcMu      sync.Mutex
 	closeMu   sync.Mutex
 	closed    bool
+}
+
+type indexExclusion struct {
+	relKeys   map[string]struct{}
+	baseNames map[string]struct{}
 }
 
 // New initializes a BakGuard Server against cfg.DataDir using zero-migration startup detection.
@@ -173,15 +180,15 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	srv := &Server{
-		cfg:           cfg,
-		store:         st,
-		repo:          repo,
-		catalog:       cat,
-		tokens:        compiledTokens,
-		indexed:       indexed,
-		mode:          mode,
-		wirePlain:     wirePlain,
-		indexRelNames: computeExcludedIndexRelKeys(st.Root(), cfg.IndexDB),
+		cfg:       cfg,
+		store:     st,
+		repo:      repo,
+		catalog:   cat,
+		tokens:    compiledTokens,
+		indexed:   indexed,
+		mode:      mode,
+		wirePlain: wirePlain,
+		indexExcl: computeIndexExclusions(st.Root(), cfg.IndexDB),
 	}
 
 	if srv.indexed {
@@ -217,7 +224,19 @@ func (s *Server) Mode() string {
 
 // Repo returns the opened CAS repository, or nil in opaque-relay mode.
 func (s *Server) Repo() *cas.Repo {
+	return s.currentRepo()
+}
+
+func (s *Server) currentRepo() *cas.Repo {
+	s.repoMu.RLock()
+	defer s.repoMu.RUnlock()
 	return s.repo
+}
+
+func (s *Server) setRepo(r *cas.Repo) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+	s.repo = r
 }
 
 // Catalog returns the server SQLite FTS5 catalog, or nil in opaque-relay mode.
@@ -240,35 +259,74 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) isWireToAtRestTranslated() bool {
-	return s.wirePlain && s.repo != nil && s.repo.Encrypted()
+	r := s.currentRepo()
+	return s.wirePlain && r != nil && r.Encrypted()
 }
 
-func computeExcludedIndexRelKeys(dataRoot, indexDB string) []string {
-	if strings.TrimSpace(indexDB) == "" || indexDB == ":memory:" || strings.HasPrefix(indexDB, "file:") {
-		return nil
-	}
-	absDB, err := filepath.Abs(indexDB)
+func resolveRealPath(p string) string {
+	abs, err := filepath.Abs(p)
 	if err != nil {
-		return nil
+		return p
 	}
-	rel, err := filepath.Rel(dataRoot, absDB)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
 	}
-	relSlash := filepath.ToSlash(rel)
-	return []string{
-		relSlash,
-		relSlash + "-wal",
-		relSlash + "-shm",
-		relSlash + "-journal",
+	dir := filepath.Dir(abs)
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(realDir, filepath.Base(abs))
 	}
+	return abs
+}
+
+func computeIndexExclusions(dataRoot, indexDB string) indexExclusion {
+	excl := indexExclusion{
+		relKeys:   make(map[string]struct{}),
+		baseNames: make(map[string]struct{}),
+	}
+	if strings.TrimSpace(indexDB) == "" || indexDB == ":memory:" || strings.HasPrefix(indexDB, "file:") {
+		return excl
+	}
+
+	addSidecars := func(m map[string]struct{}, name string) {
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			m[name+suffix] = struct{}{}
+		}
+	}
+
+	type rootDBPair struct {
+		root string
+		db   string
+	}
+	absRoot, absErr := filepath.Abs(dataRoot)
+	absDB, dbErr := filepath.Abs(indexDB)
+	pairs := []rootDBPair{
+		{root: resolveRealPath(dataRoot), db: resolveRealPath(indexDB)},
+	}
+	if absErr == nil && dbErr == nil {
+		pairs = append(pairs, rootDBPair{root: absRoot, db: absDB})
+	}
+
+	insideDataDir := false
+	for _, p := range pairs {
+		rel, err := filepath.Rel(p.root, p.db)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		insideDataDir = true
+		addSidecars(excl.relKeys, filepath.ToSlash(rel))
+	}
+	if insideDataDir {
+		addSidecars(excl.baseNames, filepath.Base(absDB))
+	}
+	return excl
 }
 
 func (s *Server) isInternalIndexKey(key string) bool {
-	for _, ex := range s.indexRelNames {
-		if key == ex {
-			return true
-		}
+	if _, ok := s.indexExcl.relKeys[key]; ok {
+		return true
+	}
+	if _, ok := s.indexExcl.baseNames[path.Base(key)]; ok {
+		return true
 	}
 	return false
 }

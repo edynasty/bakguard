@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,14 +62,14 @@ func (s *Server) buildHandler() http.Handler {
 
 	apiMux.HandleFunc("GET /api/v1/repo", s.requireScope(ScopeRead, s.handleGetRepo))
 	apiMux.HandleFunc("HEAD /api/v1/repo", s.requireScope(ScopeRead, s.handleHeadRepo))
-	apiMux.HandleFunc("PUT /api/v1/repo", s.requireScope(ScopeWrite, s.handlePutRepo))
-	apiMux.HandleFunc("DELETE /api/v1/repo", s.requireScope(ScopeWrite, s.handleDeleteRepo))
+	apiMux.HandleFunc("PUT /api/v1/repo", s.requireScope(ScopeAdmin, s.handlePutRepo))
+	apiMux.HandleFunc("DELETE /api/v1/repo", s.requireScope(ScopeAdmin, s.handleDeleteRepo))
 
 	apiMux.HandleFunc("GET /api/v1/blobs", s.requireScope(ScopeRead, s.handleListBlobs))
 	apiMux.HandleFunc("HEAD /api/v1/blobs/{sha256...}", s.requireScope(ScopeRead, s.handleHeadBlob))
 	apiMux.HandleFunc("GET /api/v1/blobs/{sha256...}", s.requireScope(ScopeRead, s.handleGetBlob))
 	apiMux.HandleFunc("PUT /api/v1/blobs/{sha256...}", s.requireScope(ScopeWrite, s.handlePutBlob))
-	apiMux.HandleFunc("DELETE /api/v1/blobs/{sha256...}", s.requireScope(ScopeWrite, s.handleDeleteBlob))
+	apiMux.HandleFunc("DELETE /api/v1/blobs/{sha256...}", s.requireScope(ScopeAdmin, s.handleDeleteBlob))
 
 	apiMux.HandleFunc("GET /api/v1/snapshots", s.requireScope(ScopeRead, s.handleListSnapshots))
 	apiMux.HandleFunc("POST /api/v1/snapshots", s.requireScope(ScopeWrite, s.handlePostSnapshot))
@@ -209,7 +210,7 @@ func (s *Server) handleGetRepo(w http.ResponseWriter, r *http.Request, _ *compil
 }
 
 func (s *Server) wireRepoJSONBytes() ([]byte, error) {
-	cfg := s.repo.Config()
+	cfg := s.currentRepo().Config()
 	cfg.Encryption = cas.EncryptionMeta{Mode: cas.EncryptionModeNone}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -218,7 +219,11 @@ func (s *Server) wireRepoJSONBytes() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-func (s *Server) handlePutRepo(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handlePutRepo(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
+	if rule.rule.HostPrefix != "" {
+		writeJSONError(w, http.StatusForbidden, "host-scoped tokens cannot modify repository configuration")
+		return
+	}
 	ctx := r.Context()
 	raw, err := readBoundedBody(w, r, maxJSONBodyBytes)
 	if err != nil {
@@ -226,73 +231,140 @@ func (s *Server) handlePutRepo(w http.ResponseWriter, r *http.Request, _ *compil
 		return
 	}
 
-	if s.isWireToAtRestTranslated() {
-		var incoming cas.RepoConfig
-		if err := json.Unmarshal(raw, &incoming); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid repo.json payload")
-			return
+	var incoming cas.RepoConfig
+	if err := json.Unmarshal(raw, &incoming); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid repo.json payload")
+		return
+	}
+	if incoming.SchemaVersion != cas.SchemaVersion {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported schema_version %d (want %d)", incoming.SchemaVersion, cas.SchemaVersion))
+		return
+	}
+	if strings.TrimSpace(incoming.RepoID) == "" {
+		writeJSONError(w, http.StatusBadRequest, "repo_id is required")
+		return
+	}
+	if incoming.Encryption.Mode == "" {
+		incoming.Encryption.Mode = cas.EncryptionModeNone
+	}
+
+	toWrite := incoming
+	existing, readErr := cas.ReadRepoConfig(ctx, s.store)
+	switch {
+	case readErr == nil:
+		if s.isWireToAtRestTranslated() {
+			if incoming.Encryption.Mode != cas.EncryptionModeNone ||
+				incoming.Encryption.KeyID != "" ||
+				incoming.Encryption.KDF != "" ||
+				incoming.Encryption.SaltB64 != "" ||
+				incoming.Encryption.WrappedDEKB64 != "" ||
+				incoming.Encryption.Time != 0 ||
+				incoming.Encryption.MemoryKB != 0 ||
+				incoming.Encryption.Threads != 0 {
+				writeJSONError(w, http.StatusConflict, "cannot modify repository encryption settings")
+				return
+			}
+			toWrite.Encryption = existing.Encryption
+		} else {
+			existingEnc := existing.Encryption
+			if existingEnc.Mode == "" {
+				existingEnc.Mode = cas.EncryptionModeNone
+			}
+			if incoming.Encryption != existingEnc {
+				writeJSONError(w, http.StatusConflict, "cannot modify encryption settings on an initialized repository")
+				return
+			}
 		}
-		if incoming.Encryption.Mode != "" && incoming.Encryption.Mode != cas.EncryptionModeNone {
-			writeJSONError(w, http.StatusBadRequest, "cannot override server-managed encryption mode")
-			return
-		}
-		diskCfg := s.repo.Config()
-		if incoming.SchemaVersion != 0 && incoming.SchemaVersion != cas.SchemaVersion {
-			writeJSONError(w, http.StatusBadRequest, "unsupported schema_version")
-			return
-		}
-		if incoming.RepoID != "" {
-			diskCfg.RepoID = incoming.RepoID
-		}
-		if !incoming.CreatedAt.IsZero() {
-			diskCfg.CreatedAt = incoming.CreatedAt.UTC()
-		}
-		encoded, err := json.MarshalIndent(diskCfg, "", "  ")
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "encode repo config")
-			return
-		}
-		encoded = append(encoded, '\n')
-		if err := s.store.Put(ctx, cas.RepoConfigKey, bytes.NewReader(encoded), int64(len(encoded))); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "store repo config")
-			return
-		}
-		writeJSONResponse(w, http.StatusOK, map[string]string{"status": "ok"})
+	case !errors.Is(readErr, cas.ErrRepoNotInitialized):
+		writeJSONError(w, http.StatusInternalServerError, "read existing repo config")
 		return
 	}
 
-	if err := s.store.Put(ctx, cas.RepoConfigKey, bytes.NewReader(raw), int64(len(raw))); err != nil {
+	encoded, err := json.MarshalIndent(toWrite, "", "  ")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "encode repo config")
+		return
+	}
+	encoded = append(encoded, '\n')
+	if err := s.store.Put(ctx, cas.RepoConfigKey, bytes.NewReader(encoded), int64(len(encoded))); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "store repo config")
 		return
+	}
+	if cur := s.currentRepo(); cur != nil {
+		dek := cur.DEK()
+		reopened, openErr := cas.OpenRepo(ctx, s.store, dek)
+		clear(dek)
+		if openErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "reload repo config")
+			return
+		}
+		s.setRepo(reopened)
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
-	if s.isWireToAtRestTranslated() {
-		writeJSONError(w, http.StatusConflict, "cannot delete repo.json while at_rest_keyfile is active")
+func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
+	if rule.rule.HostPrefix != "" {
+		writeJSONError(w, http.StatusForbidden, "host-scoped tokens cannot delete repository configuration")
 		return
 	}
-	if err := s.store.Delete(r.Context(), cas.RepoConfigKey); err != nil {
+	if _, err := s.store.Stat(r.Context(), cas.RepoConfigKey); err == nil {
+		writeJSONError(w, http.StatusForbidden, "cannot delete initialized repository repo.json")
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSONResponse(w, http.StatusOK, map[string]string{"deleted": cas.RepoConfigKey})
+	writeJSONError(w, http.StatusNotFound, "repo.json not found")
 }
 
-func (s *Server) handleListBlobs(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleListBlobs(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	prefix := strings.TrimSpace(r.URL.Query().Get("prefix"))
 	if err := store.ValidatePrefix(prefix); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid prefix")
 		return
 	}
+
+	translated := s.isWireToAtRestTranslated()
+	if rule.rule.HostPrefix != "" {
+		if !s.indexed || s.catalog == nil {
+			writeJSONError(w, http.StatusForbidden, "host_prefix cannot isolate blobs in opaque-relay mode")
+			return
+		}
+		allowed, err := s.catalog.AllowedBlobsForHostPrefix(rule.rule.HostPrefix)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "lookup allowed blobs")
+			return
+		}
+		out := make([]store.ObjectInfo, 0, len(allowed))
+		for sha := range allowed {
+			blobKey, err := cas.BlobKey(sha)
+			if err != nil {
+				continue
+			}
+			if prefix != "" && !strings.HasPrefix(blobKey, prefix) {
+				continue
+			}
+			info, err := s.store.Stat(r.Context(), blobKey)
+			if err != nil {
+				continue
+			}
+			if translated {
+				info.Size = -1
+			}
+			out = append(out, info)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+		writeJSONResponse(w, http.StatusOK, map[string]any{"objects": out})
+		return
+	}
+
 	items, err := s.store.List(r.Context(), "blobs/sha256/")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "list blobs")
 		return
 	}
 	out := make([]store.ObjectInfo, 0, len(items))
-	translated := s.isWireToAtRestTranslated()
 	for _, it := range items {
 		if !isCanonicalCASBlobKey(it.Key) {
 			continue
@@ -308,12 +380,27 @@ func (s *Server) handleListBlobs(w http.ResponseWriter, r *http.Request, _ *comp
 	writeJSONResponse(w, http.StatusOK, map[string]any{"objects": out})
 }
 
-func (s *Server) handleHeadBlob(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleHeadBlob(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	shaHex := r.PathValue("sha256")
 	blobKey, err := cas.BlobKey(shaHex)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid blob sha256")
 		return
+	}
+	if rule.rule.HostPrefix != "" {
+		if !s.indexed || s.catalog == nil {
+			writeJSONError(w, http.StatusForbidden, "host_prefix cannot isolate blobs in opaque-relay mode")
+			return
+		}
+		allowed, err := s.catalog.HasBlobForHostPrefix(shaHex, rule.rule.HostPrefix)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "check blob access")
+			return
+		}
+		if !allowed {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
 	}
 	info, err := s.store.Stat(r.Context(), blobKey)
 	if err != nil {
@@ -329,7 +416,7 @@ func (s *Server) handleHeadBlob(w http.ResponseWriter, r *http.Request, _ *compi
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	ctx := r.Context()
 	shaHex := r.PathValue("sha256")
 	blobKey, err := cas.BlobKey(shaHex)
@@ -337,6 +424,26 @@ func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request, _ *compil
 		writeJSONError(w, http.StatusBadRequest, "invalid blob sha256")
 		return
 	}
+	if rule.rule.HostPrefix != "" {
+		if !s.indexed || s.catalog == nil {
+			writeJSONError(w, http.StatusForbidden, "host_prefix cannot isolate blobs in opaque-relay mode")
+			return
+		}
+		allowed, err := s.catalog.HasBlobForHostPrefix(shaHex, rule.rule.HostPrefix)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "check blob access")
+			return
+		}
+		if !allowed {
+			if _, statErr := s.store.Stat(ctx, blobKey); statErr == nil {
+				writeJSONError(w, http.StatusForbidden, "token host_prefix forbids access to blob")
+			} else {
+				writeStoreError(w, statErr)
+			}
+			return
+		}
+	}
+
 	info, err := s.store.Stat(ctx, blobKey)
 	if err != nil {
 		writeStoreError(w, err)
@@ -354,11 +461,13 @@ func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request, _ *compil
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 		w.Header().Set("Last-Modified", info.ModTime.UTC().Format(http.TimeFormat))
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.Copy(w, rc)
+		if _, copyErr := io.Copy(w, rc); copyErr != nil {
+			panic(http.ErrAbortHandler)
+		}
 		return
 	}
 
-	dek := s.repo.DEK()
+	dek := s.currentRepo().DEK()
 	defer clear(dek)
 
 	pr, pw := io.Pipe()
@@ -390,7 +499,10 @@ func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request, _ *compil
 	} else {
 		_ = pr.Close()
 	}
-	<-decErrCh
+	decErr := <-decErrCh
+	if encErr != nil || decErr != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
@@ -432,6 +544,7 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request, _ *compil
 	}
 
 	// Mode 2 with at_rest_keyfile: stream verify plain zstd BKG1 and encrypt at rest.
+	repo := s.currentRepo()
 	if s.isWireToAtRestTranslated() {
 		encTmp, cleanupEnc, err := createTempFile("bakguard-srv-enc-*")
 		if err != nil {
@@ -440,7 +553,7 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request, _ *compil
 		}
 		defer cleanupEnc()
 
-		dek := s.repo.DEK()
+		dek := repo.DEK()
 		defer clear(dek)
 
 		pr, pw := io.Pipe()
@@ -499,8 +612,8 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request, _ *compil
 	defer cleanup()
 
 	var decodeOpts crypto.DecodeOptions
-	if !s.wirePlain && s.repo != nil && s.repo.Encrypted() {
-		dek := s.repo.DEK()
+	if !s.wirePlain && repo != nil && repo.Encrypted() {
+		dek := repo.DEK()
 		defer clear(dek)
 		decodeOpts = crypto.DecodeOptions{
 			DEK:       dek,
@@ -536,7 +649,11 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request, _ *compil
 	writeJSONResponse(w, http.StatusOK, map[string]any{"sha256": shaHex, "size": info.Size()})
 }
 
-func (s *Server) handleDeleteBlob(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleDeleteBlob(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
+	if rule.rule.HostPrefix != "" {
+		writeJSONError(w, http.StatusForbidden, "host-scoped tokens cannot delete blobs")
+		return
+	}
 	shaHex := r.PathValue("sha256")
 	blobKey, err := cas.BlobKey(shaHex)
 	if err != nil {
@@ -583,7 +700,8 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request, rul
 }
 
 func (s *Server) handlePostSnapshot(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
-	if !s.indexed || s.repo == nil || s.catalog == nil {
+	repo := s.currentRepo()
+	if !s.indexed || repo == nil || s.catalog == nil {
 		writeJSONError(w, http.StatusConflict, ErrOpaqueMode.Error())
 		return
 	}
@@ -614,8 +732,16 @@ func (s *Server) handlePostSnapshot(w http.ResponseWriter, r *http.Request, rule
 		return
 	}
 
+	s.reindexMu.Lock()
+	defer s.reindexMu.Unlock()
+
+	if status, msg := s.checkSnapshotOwnership(m.SnapshotID, m.HostID, rule); status != 0 {
+		writeJSONError(w, status, msg)
+		return
+	}
+
 	ctx := r.Context()
-	if err := s.repo.PutManifest(ctx, &m); err != nil {
+	if err := repo.PutManifest(ctx, &m); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "store manifest")
 		return
 	}
@@ -653,7 +779,8 @@ func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request, rule 
 }
 
 func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
-	if !s.indexed || s.repo == nil || s.catalog == nil {
+	repo := s.currentRepo()
+	if !s.indexed || repo == nil || s.catalog == nil {
 		writeJSONError(w, http.StatusConflict, ErrOpaqueMode.Error())
 		return
 	}
@@ -662,6 +789,10 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, ru
 		writeJSONError(w, http.StatusBadRequest, "snapshot id is required")
 		return
 	}
+
+	s.reindexMu.Lock()
+	defer s.reindexMu.Unlock()
+
 	m, _, _, err := s.catalog.GetSnapshot(id)
 	if err != nil {
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -675,7 +806,7 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, ru
 		writeJSONError(w, http.StatusForbidden, "token host_prefix forbids deleting snapshot")
 		return
 	}
-	if err := s.repo.DeleteManifest(r.Context(), m.HostID, m.SnapshotID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := repo.DeleteManifest(r.Context(), m.HostID, m.SnapshotID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeJSONError(w, http.StatusInternalServerError, "delete manifest")
 		return
 	}
@@ -764,7 +895,7 @@ func (s *Server) handleGetManifest(w http.ResponseWriter, r *http.Request, rule 
 			writeStoreError(w, err)
 			return
 		}
-		m, err := s.repo.GetManifestByKey(ctx, key)
+		m, err := s.currentRepo().GetManifestByKey(ctx, key)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -832,16 +963,27 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 		return
 	}
 
-	// Mode 1 indexed: decrypt with repo DEK, validate, store verbatim, and index.
-	if !s.wirePlain && s.repo != nil && s.repo.Encrypted() {
-		dek := s.repo.DEK()
+	repo := s.currentRepo()
+	if repo == nil || s.catalog == nil {
+		writeJSONError(w, http.StatusInternalServerError, "server repository unavailable")
+		return
+	}
+
+	// Mode 1 indexed: decrypt with repo DEK (bounded by maxJSONBodyBytes), validate, store verbatim, and index.
+	if !s.wirePlain && repo.Encrypted() {
+		dek := repo.DEK()
 		defer clear(dek)
 
 		var plainBuf bytes.Buffer
-		if _, err := crypto.DecodeStream(&plainBuf, bytes.NewReader(raw), crypto.DecodeOptions{
+		limitedPlain := &limitedSinkWriter{dst: &plainBuf, remaining: maxJSONBodyBytes}
+		if _, err := crypto.DecodeStream(limitedPlain, bytes.NewReader(raw), crypto.DecodeOptions{
 			DEK:       dek,
 			ObjectKey: key,
 		}); err != nil {
+			if errors.Is(err, errDecompressedTooLarge) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "decompressed manifest exceeds maximum size")
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("decrypt manifest: %v", err))
 			return
 		}
@@ -852,6 +994,14 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 		}
 		if err := validateManifestMatch(&m, host, id, rule); err != nil {
 			writeManifestValidationError(w, err)
+			return
+		}
+
+		s.reindexMu.Lock()
+		defer s.reindexMu.Unlock()
+
+		if status, msg := s.checkSnapshotOwnership(m.SnapshotID, m.HostID, rule); status != 0 {
+			writeJSONError(w, status, msg)
 			return
 		}
 		if err := s.store.Put(ctx, key, bytes.NewReader(raw), int64(len(raw))); err != nil {
@@ -866,45 +1016,37 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 		return
 	}
 
-	// Mode 2 (plain or at-rest encrypted): decode JSON manifest if JSON, or allow raw non-JSON store objects when plain.
-	trimmed := bytes.TrimSpace(raw)
-	isJSONContent := strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") ||
-		bytes.HasPrefix(trimmed, []byte("{"))
-	if isJSONContent {
-		var m cas.ManifestV1
-		if err := json.Unmarshal(raw, &m); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid manifest json")
-			return
-		}
-		if err := validateManifestMatch(&m, host, id, rule); err != nil {
-			writeManifestValidationError(w, err)
-			return
-		}
-		if s.repo != nil && s.repo.Encrypted() {
-			if err := s.repo.PutManifest(ctx, &m); err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "store manifest")
-				return
-			}
-		} else {
-			if err := s.store.Put(ctx, key, bytes.NewReader(raw), int64(len(raw))); err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "store manifest")
-				return
-			}
-		}
-		if err := s.catalog.UpsertSnapshot(&m, true); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "index manifest")
-			return
-		}
-		writeJSONResponse(w, http.StatusOK, map[string]string{"status": "ok", "key": key})
+	// Mode 2 (plain or at-rest encrypted): ALWAYS require valid ManifestV1 JSON.
+	var m cas.ManifestV1
+	if err := json.Unmarshal(raw, &m); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid manifest json")
+		return
+	}
+	if err := validateManifestMatch(&m, host, id, rule); err != nil {
+		writeManifestValidationError(w, err)
 		return
 	}
 
-	if s.repo != nil && s.repo.Encrypted() {
-		writeJSONError(w, http.StatusBadRequest, "json manifest required when at_rest_keyfile is enabled")
+	s.reindexMu.Lock()
+	defer s.reindexMu.Unlock()
+
+	if status, msg := s.checkSnapshotOwnership(m.SnapshotID, m.HostID, rule); status != 0 {
+		writeJSONError(w, status, msg)
 		return
 	}
-	if err := s.store.Put(ctx, key, bytes.NewReader(raw), int64(len(raw))); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "store manifest")
+	if repo.Encrypted() {
+		if err := repo.PutManifest(ctx, &m); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "store manifest")
+			return
+		}
+	} else {
+		if err := s.store.Put(ctx, key, bytes.NewReader(raw), int64(len(raw))); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "store manifest")
+			return
+		}
+	}
+	if err := s.catalog.UpsertSnapshot(&m, true); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "index manifest")
 		return
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]string{"status": "ok", "key": key})
@@ -922,6 +1064,17 @@ func (s *Server) handleDeleteManifest(w http.ResponseWriter, r *http.Request, ru
 		writeJSONError(w, http.StatusForbidden, "token host_prefix forbids deleting host manifest")
 		return
 	}
+
+	if s.indexed && s.catalog != nil {
+		s.reindexMu.Lock()
+		defer s.reindexMu.Unlock()
+
+		if status, msg := s.checkSnapshotOwnership(id, host, rule); status != 0 {
+			writeJSONError(w, status, msg)
+			return
+		}
+	}
+
 	if err := s.store.Delete(r.Context(), key); err != nil {
 		writeStoreError(w, err)
 		return
@@ -932,12 +1085,21 @@ func (s *Server) handleDeleteManifest(w http.ResponseWriter, r *http.Request, ru
 	writeJSONResponse(w, http.StatusOK, map[string]string{"deleted": key})
 }
 
-func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	prefix := strings.TrimSpace(r.URL.Query().Get("prefix"))
 	if err := store.ValidatePrefix(prefix); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid prefix")
 		return
 	}
+	nsPrefix := ""
+	if rule.rule.HostPrefix != "" {
+		nsPrefix = strings.TrimSuffix(rule.rule.HostPrefix, "/") + "/"
+		if prefix != "" && !strings.HasPrefix(prefix, nsPrefix) {
+			writeJSONError(w, http.StatusForbidden, "token host_prefix forbids listing requested prefix")
+			return
+		}
+	}
+
 	items, err := s.store.List(r.Context(), prefix)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "list objects")
@@ -948,13 +1110,16 @@ func (s *Server) handleListObjects(w http.ResponseWriter, r *http.Request, _ *co
 		if s.isReservedObjectKey(it.Key) {
 			continue
 		}
+		if nsPrefix != "" && !strings.HasPrefix(it.Key, nsPrefix) {
+			continue
+		}
 		out = append(out, it)
 	}
 	writeJSONResponse(w, http.StatusOK, map[string]any{"objects": out})
 }
 
-func (s *Server) handleHeadObject(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
-	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"))
+func (s *Server) handleHeadObject(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
+	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"), rule)
 	if !ok {
 		return
 	}
@@ -968,9 +1133,9 @@ func (s *Server) handleHeadObject(w http.ResponseWriter, r *http.Request, _ *com
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	ctx := r.Context()
-	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"))
+	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"), rule)
 	if !ok {
 		return
 	}
@@ -990,12 +1155,14 @@ func (s *Server) handleGetObject(w http.ResponseWriter, r *http.Request, _ *comp
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 	w.Header().Set("Last-Modified", info.ModTime.UTC().Format(http.TimeFormat))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, rc)
+	if _, copyErr := io.Copy(w, rc); copyErr != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
-func (s *Server) handlePutObject(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
+func (s *Server) handlePutObject(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	ctx := r.Context()
-	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"))
+	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"), rule)
 	if !ok {
 		return
 	}
@@ -1025,8 +1192,8 @@ func (s *Server) handlePutObject(w http.ResponseWriter, r *http.Request, _ *comp
 	writeJSONResponse(w, http.StatusOK, map[string]any{"key": key, "size": n})
 }
 
-func (s *Server) handleDeleteObject(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
-	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"))
+func (s *Server) handleDeleteObject(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
+	key, ok := s.validateObjectRouteKey(w, r.PathValue("key"), rule)
 	if !ok {
 		return
 	}
@@ -1039,25 +1206,9 @@ func (s *Server) handleDeleteObject(w http.ResponseWriter, r *http.Request, _ *c
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, rule *compiledTokenRule) {
 	ctx := r.Context()
-	blobObjs, err := s.store.List(ctx, "blobs/sha256/")
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "list blobs")
-		return
-	}
-
-	var blobDiskCount, blobDiskSize int64
-	for _, b := range blobObjs {
-		if isCanonicalCASBlobKey(b.Key) {
-			blobDiskCount++
-			blobDiskSize += b.Size
-		}
-	}
-
 	resp := StatsResponse{
-		Indexed:         s.indexed,
-		Mode:            s.mode,
-		UniqueBlobCount: blobDiskCount,
-		BlobDiskSize:    blobDiskSize,
+		Indexed: s.indexed,
+		Mode:    s.mode,
 	}
 
 	if !s.indexed || s.catalog == nil {
@@ -1071,11 +1222,36 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, rule *compi
 				resp.SnapshotCount++
 			}
 		}
+		if rule.rule.HostPrefix == "" {
+			blobObjs, err := s.store.List(ctx, "blobs/sha256/")
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "list blobs")
+				return
+			}
+			for _, b := range blobObjs {
+				if isCanonicalCASBlobKey(b.Key) {
+					resp.UniqueBlobCount++
+					resp.BlobDiskSize += b.Size
+				}
+			}
+		}
 		writeJSONResponse(w, http.StatusOK, resp)
 		return
 	}
 
 	if rule.rule.HostPrefix == "" {
+		blobObjs, err := s.store.List(ctx, "blobs/sha256/")
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list blobs")
+			return
+		}
+		var blobDiskCount, blobDiskSize int64
+		for _, b := range blobObjs {
+			if isCanonicalCASBlobKey(b.Key) {
+				blobDiskCount++
+				blobDiskSize += b.Size
+			}
+		}
 		catStats, err := s.catalog.Stats()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "compute catalog stats")
@@ -1084,7 +1260,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, rule *compi
 		resp.SnapshotCount = catStats.SnapshotCount
 		resp.TotalLogicalSize = catStats.TotalLogicalSize
 		resp.TotalFileCount = catStats.TotalFileCount
+		resp.UniqueBlobCount = blobDiskCount
 		resp.UniqueBlobSize = catStats.UniqueBlobSize
+		resp.BlobDiskSize = blobDiskSize
 		resp.ByClass = catStats.ByClass
 		if resp.UniqueBlobCount == 0 && catStats.UniqueBlobCount > 0 {
 			resp.UniqueBlobCount = catStats.UniqueBlobCount
@@ -1106,16 +1284,43 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, rule *compi
 			byClass[sum.RetentionClass]++
 		}
 		resp.ByClass = byClass
+
+		allowedBlobs, err := s.catalog.AllowedBlobsForHostPrefix(rule.rule.HostPrefix)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "compute host-scoped blob stats")
+			return
+		}
+		var diskCount, diskSize, logicalBlobSize int64
+		for sha, logicalSz := range allowedBlobs {
+			logicalBlobSize += logicalSz
+			blobKey, err := cas.BlobKey(sha)
+			if err != nil {
+				continue
+			}
+			info, err := s.store.Stat(ctx, blobKey)
+			if err == nil {
+				diskCount++
+				diskSize += info.Size
+			}
+		}
+		resp.UniqueBlobSize = logicalBlobSize
+		resp.BlobDiskSize = diskSize
+		if diskCount > 0 {
+			resp.UniqueBlobCount = diskCount
+		} else {
+			resp.UniqueBlobCount = int64(len(allowedBlobs))
+		}
 	}
 
-	if blobDiskSize > 0 && resp.TotalLogicalSize > 0 {
-		resp.DedupRatio = float64(resp.TotalLogicalSize) / float64(blobDiskSize)
+	if resp.BlobDiskSize > 0 && resp.TotalLogicalSize > 0 {
+		resp.DedupRatio = float64(resp.TotalLogicalSize) / float64(resp.BlobDiskSize)
 	}
 	writeJSONResponse(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGC(w http.ResponseWriter, r *http.Request, _ *compiledTokenRule) {
-	if !s.indexed || s.repo == nil {
+	repo := s.currentRepo()
+	if !s.indexed || repo == nil {
 		writeJSONError(w, http.StatusConflict, ErrOpaqueMode.Error())
 		return
 	}
@@ -1146,9 +1351,11 @@ func (s *Server) handleGC(w http.ResponseWriter, r *http.Request, _ *compiledTok
 
 	s.gcMu.Lock()
 	defer s.gcMu.Unlock()
+	s.reindexMu.RLock()
+	defer s.reindexMu.RUnlock()
 
 	eng := &snapshot.Engine{
-		Repo:    s.repo,
+		Repo:    repo,
 		Catalog: s.catalog,
 		HostID:  "server",
 	}
@@ -1176,7 +1383,24 @@ func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request, _ *compil
 	writeJSONResponse(w, http.StatusOK, map[string]int{"reindexed": n})
 }
 
-func (s *Server) validateObjectRouteKey(w http.ResponseWriter, rawKey string) (string, bool) {
+func (s *Server) checkSnapshotOwnership(snapshotID, targetHost string, rule *compiledTokenRule) (int, string) {
+	existing, _, _, err := s.catalog.GetSnapshot(snapshotID)
+	if err == nil {
+		if !rule.allowsHost(existing.HostID) {
+			return http.StatusForbidden, "snapshot_id belongs to a host outside token host_prefix"
+		}
+		if existing.HostID != targetHost {
+			return http.StatusConflict, "snapshot_id already belongs to another host_id"
+		}
+		return 0, ""
+	}
+	if !errors.Is(err, catalog.ErrNotFound) {
+		return http.StatusInternalServerError, "lookup snapshot ownership"
+	}
+	return 0, ""
+}
+
+func (s *Server) validateObjectRouteKey(w http.ResponseWriter, rawKey string, rule *compiledTokenRule) (string, bool) {
 	if err := store.ValidateKey(rawKey); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid object key")
 		return "", false
@@ -1185,6 +1409,13 @@ func (s *Server) validateObjectRouteKey(w http.ResponseWriter, rawKey string) (s
 		writeJSONError(w, http.StatusForbidden, "object key is reserved")
 		return "", false
 	}
+	if rule.rule.HostPrefix != "" {
+		nsPrefix := strings.TrimSuffix(rule.rule.HostPrefix, "/") + "/"
+		if !strings.HasPrefix(rawKey, nsPrefix) {
+			writeJSONError(w, http.StatusForbidden, "token host_prefix forbids object key access")
+			return "", false
+		}
+	}
 	return rawKey, true
 }
 
@@ -1192,10 +1423,12 @@ func (s *Server) isReservedObjectKey(key string) bool {
 	if key == cas.RepoConfigKey || s.isInternalIndexKey(key) {
 		return true
 	}
-	if strings.HasPrefix(key, "manifests/") {
-		return true
+	for _, prefix := range []string{"locks", "blobs", "manifests"} {
+		if key == prefix || strings.HasPrefix(key, prefix+"/") {
+			return true
+		}
 	}
-	return isCanonicalCASBlobKey(key)
+	return false
 }
 
 func isCanonicalCASBlobKey(key string) bool {

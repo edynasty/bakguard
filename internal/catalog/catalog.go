@@ -576,6 +576,70 @@ func (c *Catalog) Stats() (Stats, error) {
 	return st, nil
 }
 
+// HasBlobForHostPrefix reports whether sha256Hex is referenced by at least one
+// indexed snapshot whose host_id starts with hostPrefix.
+func (c *Catalog) HasBlobForHostPrefix(sha256Hex, hostPrefix string) (bool, error) {
+	rows, err := c.db.Query(`
+		SELECT DISTINCT s.host_id
+		FROM snapshot_entries e
+		JOIN snapshots s ON s.snapshot_id = e.snapshot_id
+		WHERE e.sha256 = ?
+	`, sha256Hex)
+	if err != nil {
+		return false, fmt.Errorf("catalog has blob for host prefix: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var hostID string
+		if err := rows.Scan(&hostID); err != nil {
+			return false, fmt.Errorf("catalog has blob for host prefix: scan: %w", err)
+		}
+		if hostPrefix == "" || strings.HasPrefix(hostID, hostPrefix) {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("catalog has blob for host prefix: iterate: %w", err)
+	}
+	return false, nil
+}
+
+// AllowedBlobsForHostPrefix returns a map of unique blob SHA-256 -> logical size
+// referenced by snapshots whose host_id starts with hostPrefix.
+func (c *Catalog) AllowedBlobsForHostPrefix(hostPrefix string) (map[string]int64, error) {
+	rows, err := c.db.Query(`
+		SELECT s.host_id, e.sha256, MAX(e.size)
+		FROM snapshot_entries e
+		JOIN snapshots s ON s.snapshot_id = e.snapshot_id
+		WHERE e.sha256 != ''
+		GROUP BY s.host_id, e.sha256
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("catalog allowed blobs for host prefix: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]int64)
+	for rows.Next() {
+		var hostID, sha string
+		var sz int64
+		if err := rows.Scan(&hostID, &sha, &sz); err != nil {
+			return nil, fmt.Errorf("catalog allowed blobs for host prefix: scan: %w", err)
+		}
+		if hostPrefix != "" && !strings.HasPrefix(hostID, hostPrefix) {
+			continue
+		}
+		if prev, ok := out[sha]; !ok || sz > prev {
+			out[sha] = sz
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("catalog allowed blobs for host prefix: iterate: %w", err)
+	}
+	return out, nil
+}
+
 func (c *Catalog) querySummaries(query string, args ...any) ([]SnapshotSummary, error) {
 	rows, err := c.db.Query(query, args...)
 	if err != nil {

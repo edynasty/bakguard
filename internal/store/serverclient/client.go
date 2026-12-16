@@ -51,6 +51,7 @@ type Client struct {
 	name        string
 	endpoint    *url.URL
 	basePath    string
+	rawBasePath string
 	bearerToken string
 	prefix      string
 	httpClient  *http.Client
@@ -94,6 +95,7 @@ func New(cfg Config) (*Client, error) {
 		name:        name,
 		endpoint:    u,
 		basePath:    strings.TrimSuffix(u.Path, "/"),
+		rawBasePath: strings.TrimSuffix(u.EscapedPath(), "/"),
 		bearerToken: strings.TrimSpace(cfg.BearerToken),
 		prefix:      prefix,
 		httpClient:  hc,
@@ -343,7 +345,7 @@ func (c *Client) Stats(ctx context.Context) (*Stats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/stats", nil), nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/stats", "/api/v1/stats", nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +417,7 @@ func (c *Client) SearchSnapshots(ctx context.Context, q catalog.FindQuery) ([]ca
 		params.Set("limit", strconv.Itoa(q.Limit))
 	}
 
-	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/snapshots", params), nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/snapshots", "/api/v1/snapshots", params), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -446,7 +448,7 @@ func (c *Client) GetSnapshot(ctx context.Context, id string) (*cas.ManifestV1, e
 	if id == "" {
 		return nil, errors.New("serverclient: snapshot id is required")
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/snapshots/"+url.PathEscape(id), nil), nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL("/api/v1/snapshots/"+id, "/api/v1/snapshots/"+url.PathEscape(id), nil), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +476,7 @@ func (c *Client) listEndpoint(ctx context.Context, apiPath, prefix string) ([]st
 	if prefix != "" {
 		params = url.Values{"prefix": {prefix}}
 	}
-	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL(apiPath, params), nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.apiURL(apiPath, apiPath, params), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -501,31 +503,39 @@ func (c *Client) keyURL(key string) (string, error) {
 		return "", err
 	}
 	if c.prefix != "" {
-		return c.apiURL("/api/v1/objects/"+escapeSlashKey(c.prefix+"/"+key), nil), nil
+		full := c.prefix + "/" + key
+		return c.apiURL("/api/v1/objects/"+full, "/api/v1/objects/"+escapeSlashKey(full), nil), nil
 	}
 	if key == cas.RepoConfigKey {
-		return c.apiURL("/api/v1/repo", nil), nil
+		return c.apiURL("/api/v1/repo", "/api/v1/repo", nil), nil
 	}
 	if sha, ok := parseCASBlobKey(key); ok {
-		return c.apiURL("/api/v1/blobs/"+sha, nil), nil
+		return c.apiURL("/api/v1/blobs/"+sha, "/api/v1/blobs/"+sha, nil), nil
 	}
 	if host, id, ok := parseCASManifestKey(key); ok {
-		return c.apiURL("/api/v1/manifests/"+url.PathEscape(host)+"/"+url.PathEscape(id), nil), nil
+		return c.apiURL("/api/v1/manifests/"+host+"/"+id, "/api/v1/manifests/"+url.PathEscape(host)+"/"+url.PathEscape(id), nil), nil
 	}
-	return c.apiURL("/api/v1/objects/"+escapeSlashKey(key), nil), nil
+	return c.apiURL("/api/v1/objects/"+key, "/api/v1/objects/"+escapeSlashKey(key), nil), nil
 }
 
-func (c *Client) apiURL(apiPath string, query url.Values) string {
+func (c *Client) apiURL(unescapedPath, escapedPath string, query url.Values) string {
 	u := *c.endpoint
-	p := apiPath
+	p := unescapedPath
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
+	}
+	rp := escapedPath
+	if !strings.HasPrefix(rp, "/") {
+		rp = "/" + rp
 	}
 	if c.basePath != "" {
 		p = c.basePath + p
 	}
+	if c.rawBasePath != "" {
+		rp = c.rawBasePath + rp
+	}
 	u.Path = p
-	u.RawPath = ""
+	u.RawPath = rp
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
 	}
