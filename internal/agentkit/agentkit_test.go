@@ -176,6 +176,87 @@ func TestPreToolHookAntigravityAndClaude(t *testing.T) {
 			wantDecision: "deny",
 			wantReason:   "bakguard",
 		},
+		{
+			name:         "deny single-quoted redirect target",
+			payload:      `{"toolCall":{"id":"18","name":"run_command","args":{"CommandLine":"cat config.yaml >'config.yaml.bak'"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny double-quoted redirect target",
+			payload:      `{"toolCall":{"id":"19","name":"run_command","args":{"CommandLine":"echo x >\"config.yaml.bak\""}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny unspaced redirect target",
+			payload:      `{"toolCall":{"id":"20","name":"run_command","args":{"CommandLine":"cat config.yaml>config.yaml.bak"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny fd and ampersand redirects",
+			payload:      `{"toolCall":{"id":"21","name":"run_command","args":{"CommandLine":"cat config.yaml 1>'a.orig' && cmd &>\"b.old\""}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny single ampersand background separator",
+			payload:      `{"toolCall":{"id":"22","name":"run_command","args":{"CommandLine":"echo ok & cp a a.bak"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "allow 2>&1 with normal command",
+			payload:      `{"toolCall":{"id":"23","name":"run_command","args":{"CommandLine":"go test ./... 2>&1"}}}`,
+			wantDecision: "allow",
+		},
+		{
+			name:         "deny subshell paren grouping",
+			payload:      `{"toolCall":{"id":"24","name":"run_command","args":{"CommandLine":"(cp a a.bak)"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny brace grouping",
+			payload:      `{"toolCall":{"id":"25","name":"run_command","args":{"CommandLine":"{ cp a a.bak; }"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny sudo with -u flag",
+			payload:      `{"toolCall":{"id":"26","name":"run_command","args":{"CommandLine":"sudo -u root cp a a.bak"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny env with -i and env assignment",
+			payload:      `{"toolCall":{"id":"27","name":"run_command","args":{"CommandLine":"env -i FOO=bar cp a a.bak"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "deny env -u VAR cp bak",
+			payload:      `{"toolCall":{"id":"28","name":"run_command","args":{"CommandLine":"env -u HOME cp a a.bak"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "allow cp -t dir with legacy source filename",
+			payload:      `{"toolCall":{"id":"29","name":"run_command","args":{"CommandLine":"cp -t /tmp a.txt b.bak"}}}`,
+			wantDecision: "allow",
+		},
+		{
+			name:         "deny cp -t targeting legacy dir name",
+			payload:      `{"toolCall":{"id":"30","name":"run_command","args":{"CommandLine":"cp -t /tmp/dir.bak a.txt"}}}`,
+			wantDecision: "deny",
+			wantReason:   "bakguard",
+		},
+		{
+			name:         "allow cp --target-directory dir with legacy source filename",
+			payload:      `{"toolCall":{"id":"31","name":"run_command","args":{"CommandLine":"cp --target-directory /tmp a.txt b.bak"}}}`,
+			wantDecision: "allow",
+		},
 	}
 
 	for _, tc := range agyCases {

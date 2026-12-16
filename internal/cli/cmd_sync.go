@@ -27,9 +27,14 @@ func newSyncCmd(app *appContext) *cobra.Command {
 			direction := "push"
 			if len(args) > 0 {
 				direction = strings.ToLower(strings.TrimSpace(args[0]))
+			} else if pullIndex {
+				direction = "pull"
 			}
 			if direction != "push" && direction != "pull" {
 				return fmt.Errorf("invalid sync direction %q (expected push or pull)", direction)
+			}
+			if direction == "push" && pullIndex {
+				return errors.New("--pull-index can only be used with `sync pull` or `sync --pull-index`")
 			}
 			if allowPlaintextSensitive && config.IsAgentMode(app.resolveActor(cmd)) {
 				return errors.New("--allow-plaintext-sensitive is forbidden in agent mode")

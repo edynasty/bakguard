@@ -457,3 +457,117 @@ func TestCLIAgentWithHookBackupAndRemotePriority(t *testing.T) {
 		t.Fatalf("remote remove exit=%d out=%s err=%s", code, out, errOut)
 	}
 }
+
+func TestCLIPassphraseRemotePrecedenceOverAmbientKeyfileAndSyncPullIndexFlag(t *testing.T) {
+	tmpRoot := t.TempDir()
+	home := filepath.Join(tmpRoot, "home")
+	cfgFile1 := filepath.Join(tmpRoot, "host1", "config.yaml")
+	dataDir1 := filepath.Join(tmpRoot, "host1", "data")
+	cfgFile2 := filepath.Join(tmpRoot, "host2", "config.yaml")
+	dataDir2 := filepath.Join(tmpRoot, "host2", "data")
+	remoteDir := filepath.Join(tmpRoot, "shared-passphrase-remote")
+	workDir := filepath.Join(tmpRoot, "work")
+	for _, d := range []string{home, workDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("BAKGUARD_AGENT_MODE", "")
+	t.Setenv("BAKGUARD_ACTOR", "")
+	t.Setenv("REMOTE_PASS", "correct-horse-battery-staple")
+
+	// Host 1: encrypted local vault (creates local.key) + passphrase-encrypted remote.
+	t.Setenv("BAKGUARD_CONFIG", cfgFile1)
+	t.Setenv("BAKGUARD_DATA_DIR", dataDir1)
+	if code, out, errOut := runCLI(t, "", "init", "--encrypt", "--json"); code != 0 {
+		t.Fatalf("host1 init --encrypt exit=%d out=%s err=%s", code, out, errOut)
+	}
+	localKeyFile := filepath.Join(filepath.Dir(cfgFile1), "credentials", "local.key")
+	// Set ambient BAKGUARD_KEYFILE pointing to local.key (different DEK from the passphrase remote!).
+	t.Setenv("BAKGUARD_KEYFILE", localKeyFile)
+
+	if code, out, errOut := runCLI(t, "", "remote", "add", "passrem", "--type", "local", "--path", remoteDir, "--encrypt", "--passphrase-env", "REMOTE_PASS", "--init", "--json"); code != 0 {
+		t.Fatalf("host1 remote add --passphrase-env exit=%d out=%s err=%s", code, out, errOut)
+	}
+
+	host1File := filepath.Join(workDir, "service.yaml")
+	if err := os.WriteFile(host1File, []byte("port: 8080\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, "", "save", host1File, "--reason", "host1 baseline", "--json")
+	if code != 0 {
+		t.Fatalf("host1 save exit=%d out=%s err=%s", code, out, errOut)
+	}
+	var host1Snap struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	mustUnmarshalJSON(t, out, &host1Snap)
+
+	// Push to passphrase remote MUST succeed even when BAKGUARD_KEYFILE points to local.key!
+	code, out, errOut = runCLI(t, "", "sync", "push", "--remote", "passrem", "--json")
+	if code != 0 {
+		t.Fatalf("host1 sync push to passphrase remote with ambient BAKGUARD_KEYFILE exit=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// Host 2: separate vault & local file; run `bakguard sync --pull-index --remote passrem` (no explicit `pull` arg).
+	t.Setenv("BAKGUARD_CONFIG", cfgFile2)
+	t.Setenv("BAKGUARD_DATA_DIR", dataDir2)
+	if code, out, errOut := runCLI(t, "", "init", "--encrypt", "--json"); code != 0 {
+		t.Fatalf("host2 init exit=%d out=%s err=%s", code, out, errOut)
+	}
+	host2KeyFile := filepath.Join(filepath.Dir(cfgFile2), "credentials", "local.key")
+	t.Setenv("BAKGUARD_KEYFILE", host2KeyFile)
+
+	if code, out, errOut := runCLI(t, "", "remote", "add", "passrem", "--type", "local", "--path", remoteDir, "--encrypt", "--passphrase-env", "REMOTE_PASS", "--json"); code != 0 {
+		t.Fatalf("host2 remote add exit=%d out=%s err=%s", code, out, errOut)
+	}
+	host2OnlyFile := filepath.Join(workDir, "host2-only.yaml")
+	if err := os.WriteFile(host2OnlyFile, []byte("host2: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, "", "save", host2OnlyFile, "--reason", "host2 local only", "--json")
+	if code != 0 {
+		t.Fatalf("host2 save exit=%d out=%s err=%s", code, out, errOut)
+	}
+	var host2Snap struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	mustUnmarshalJSON(t, out, &host2Snap)
+
+	// `sync --pull-index` without explicit `pull` MUST pull index and MUST NOT push host2Snap!
+	code, out, errOut = runCLI(t, "", "sync", "--pull-index", "--remote", "passrem", "--json")
+	if code != 0 {
+		t.Fatalf("host2 sync --pull-index exit=%d out=%s err=%s", code, out, errOut)
+	}
+	var syncOut struct {
+		Direction string `json:"direction"`
+		Reports   []struct {
+			Direction       string   `json:"direction"`
+			IndexOnly       bool     `json:"index_only"`
+			ManifestsSynced []string `json:"manifests_synced"`
+		} `json:"reports"`
+	}
+	mustUnmarshalJSON(t, out, &syncOut)
+	if syncOut.Direction != "pull" || len(syncOut.Reports) != 1 || syncOut.Reports[0].Direction != "pull" || !syncOut.Reports[0].IndexOnly {
+		t.Fatalf("sync --pull-index did not execute pull index-only: %s", out)
+	}
+	if code, out, errOut := runCLI(t, "", "show", host1Snap.SnapshotID, "--json"); code != 0 {
+		t.Fatalf("host2 show pulled index snapshot exit=%d out=%s err=%s", code, out, errOut)
+	}
+	// Verify host2Snap was NOT pushed to remoteDir.
+	matches, err := filepath.Glob(filepath.Join(remoteDir, "manifests", "*", host2Snap.SnapshotID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("sync --pull-index unexpectedly pushed host2 snapshot to remote: %v", matches)
+	}
+
+	// `sync push --pull-index` MUST fail with exit code 1.
+	code, out, errOut = runCLI(t, "", "sync", "push", "--pull-index", "--remote", "passrem", "--json")
+	if code != cli.ExitCodeError {
+		t.Fatalf("sync push --pull-index exit=%d, want %d (out=%s err=%s)", code, cli.ExitCodeError, out, errOut)
+	}
+}

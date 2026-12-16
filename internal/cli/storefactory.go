@@ -226,6 +226,11 @@ func initCASRepo(
 			Encrypt:    true,
 			Passphrase: pass,
 		})
+		if err == nil {
+			dek := repo.DEK()
+			defer clear(dek)
+			registerDEKSecrets(sec, dek)
+		}
 		return repo, "", err
 	}
 
@@ -280,11 +285,8 @@ func openCASRepo(
 		return cas.OpenRepo(ctx, st, nil)
 	}
 
-	kf := expandTilde(keyFile)
-	if kf == "" {
-		kf = expandTilde(os.Getenv("BAKGUARD_KEYFILE"))
-	}
-	if kf != "" {
+	// Explicit config takes priority over ambient environment fallbacks.
+	if kf := expandTilde(keyFile); kf != "" {
 		dek, err := crypto.LoadKeyFile(kf)
 		if err != nil {
 			return nil, err
@@ -294,13 +296,38 @@ func openCASRepo(
 		return cas.OpenRepo(ctx, st, dek)
 	}
 
-	pass := envOrEmpty(passphraseEnv)
-	if pass == "" {
-		pass = os.Getenv("BAKGUARD_PASSPHRASE")
-	}
-	if pass != "" && repoCfg.Encryption.KeyWrapParams() != nil {
+	if pass := envOrEmpty(passphraseEnv); pass != "" {
 		sec.add(pass)
-		return cas.OpenRepoWithPassphrase(ctx, st, pass)
+		repo, err := cas.OpenRepoWithPassphrase(ctx, st, pass)
+		if err != nil {
+			return nil, err
+		}
+		dek := repo.DEK()
+		defer clear(dek)
+		registerDEKSecrets(sec, dek)
+		return repo, nil
+	}
+
+	if kf := expandTilde(os.Getenv("BAKGUARD_KEYFILE")); kf != "" {
+		dek, err := crypto.LoadKeyFile(kf)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(dek)
+		registerDEKSecrets(sec, dek)
+		return cas.OpenRepo(ctx, st, dek)
+	}
+
+	if pass := os.Getenv("BAKGUARD_PASSPHRASE"); pass != "" && repoCfg.Encryption.KeyWrapParams() != nil {
+		sec.add(pass)
+		repo, err := cas.OpenRepoWithPassphrase(ctx, st, pass)
+		if err != nil {
+			return nil, err
+		}
+		dek := repo.DEK()
+		defer clear(dek)
+		registerDEKSecrets(sec, dek)
+		return repo, nil
 	}
 
 	return nil, fmt.Errorf("%w: set key_file, passphrase_env, BAKGUARD_KEYFILE, or BAKGUARD_PASSPHRASE", cas.ErrKeyRequired)

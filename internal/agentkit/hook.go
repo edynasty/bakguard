@@ -242,8 +242,9 @@ func checkLegacyShellCommandDepth(cmdLine string, depth int) string {
 }
 
 type shellToken struct {
-	text   string
-	quoted bool
+	text      string
+	quoted    bool
+	isRedirOp bool
 }
 
 func splitShellSegments(s string) []string {
@@ -252,6 +253,13 @@ func splitShellSegments(s string) []string {
 	inSingle := false
 	inDouble := false
 	escaped := false
+
+	flush := func() {
+		if seg := strings.TrimSpace(cur.String()); seg != "" {
+			segments = append(segments, seg)
+		}
+		cur.Reset()
+	}
 
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -276,34 +284,39 @@ func splitShellSegments(s string) []string {
 			continue
 		}
 		if !inSingle && !inDouble {
-			if c == ';' || c == '\n' {
-				if seg := strings.TrimSpace(cur.String()); seg != "" {
-					segments = append(segments, seg)
-				}
-				cur.Reset()
+			switch c {
+			case ';', '\n', '(', ')':
+				flush()
 				continue
-			}
-			if (c == '&' || c == '|') && i+1 < len(s) && s[i+1] == c {
-				if seg := strings.TrimSpace(cur.String()); seg != "" {
-					segments = append(segments, seg)
+			case '|':
+				if i > 0 && s[i-1] == '>' {
+					// `>|` noclobber redirection operator, not a pipe.
+					cur.WriteByte(c)
+					continue
 				}
-				cur.Reset()
-				i++
+				flush()
+				if i+1 < len(s) && s[i+1] == '|' {
+					i++
+				}
 				continue
-			}
-			if c == '|' {
-				if seg := strings.TrimSpace(cur.String()); seg != "" {
-					segments = append(segments, seg)
+			case '&':
+				if i+1 < len(s) && s[i+1] == '&' {
+					flush()
+					i++
+					continue
 				}
-				cur.Reset()
+				if (i+1 < len(s) && s[i+1] == '>') || (i > 0 && s[i-1] == '>') {
+					// `&>`, `&>>`, `>&`, `2>&1` redirection syntax, not background `&`.
+					cur.WriteByte(c)
+					continue
+				}
+				flush()
 				continue
 			}
 		}
 		cur.WriteByte(c)
 	}
-	if seg := strings.TrimSpace(cur.String()); seg != "" {
-		segments = append(segments, seg)
-	}
+	flush()
 	return segments
 }
 
@@ -350,9 +363,46 @@ func tokenizeShellSegment(seg string) []shellToken {
 			wasQuoted = true
 			continue
 		}
-		if !inSingle && !inDouble && unicode.IsSpace(rune(c)) {
-			flush()
-			continue
+		if !inSingle && !inDouble {
+			if unicode.IsSpace(rune(c)) {
+				flush()
+				continue
+			}
+			if c == '&' && i+1 < len(seg) && seg[i+1] == '>' {
+				flush()
+				op := "&>"
+				i++
+				if i+1 < len(seg) && seg[i+1] == '>' {
+					op = "&>>"
+					i++
+				}
+				tokens = append(tokens, shellToken{text: op, isRedirOp: true})
+				continue
+			}
+			if c == '>' {
+				fdPrefix := ""
+				if hasToken && !wasQuoted && isAllDigits(cur.String()) {
+					fdPrefix = cur.String()
+					cur.Reset()
+					hasToken = false
+					wasQuoted = false
+				} else {
+					flush()
+				}
+				op := fdPrefix + ">"
+				if i+1 < len(seg) && seg[i+1] == '>' {
+					op += ">"
+					i++
+				} else if i+1 < len(seg) && seg[i+1] == '|' {
+					op += "|"
+					i++
+				} else if i+1 < len(seg) && seg[i+1] == '&' {
+					op += "&"
+					i++
+				}
+				tokens = append(tokens, shellToken{text: op, isRedirOp: true})
+				continue
+			}
 		}
 		cur.WriteByte(c)
 		hasToken = true
@@ -361,53 +411,90 @@ func tokenizeShellSegment(seg string) []shellToken {
 	return tokens
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func checkShellSegment(seg string, depth int) string {
 	tokens := tokenizeShellSegment(seg)
 	if len(tokens) == 0 {
 		return ""
 	}
 
-	// Collect unquoted redirection targets and separate command tokens.
-	var cmdTokens []string
+	// Collect redirection targets and separate command tokens.
+	var cmdTokens []shellToken
 	var redirTargets []string
 	expectRedirTarget := false
 
 	for _, tok := range tokens {
 		if expectRedirTarget {
-			redirTargets = append(redirTargets, tok.text)
+			if !tok.isRedirOp {
+				redirTargets = append(redirTargets, tok.text)
+			}
 			expectRedirTarget = false
-			continue
-		}
-		if !tok.quoted {
-			if target, hasInline, isRedir := parseRedirectToken(tok.text); isRedir {
-				if hasInline {
-					redirTargets = append(redirTargets, target)
-				} else {
-					expectRedirTarget = true
-				}
+			if !tok.isRedirOp {
 				continue
 			}
 		}
-		cmdTokens = append(cmdTokens, tok.text)
+		if tok.isRedirOp {
+			expectRedirTarget = true
+			continue
+		}
+		cmdTokens = append(cmdTokens, tok)
 	}
 
-	// Check shell redirections (e.g. `> foo.bak`, `>> foo.orig`) regardless of command.
+	// Check shell redirections (e.g. `> foo.bak`, `>'foo.bak'`, `a>a.bak`) regardless of command.
 	for _, target := range redirTargets {
 		if r := checkLegacyTargetPath(target); r != "" {
 			return r
 		}
 	}
 
-	// Skip leading env assignments and wrapper commands (env, command, sudo, nice, nohup).
+	// Strip unquoted brace grouping tokens (`{ ... }`).
+	for len(cmdTokens) > 0 && !cmdTokens[0].quoted && cmdTokens[0].text == "{" {
+		cmdTokens = cmdTokens[1:]
+	}
+	for len(cmdTokens) > 0 && !cmdTokens[len(cmdTokens)-1].quoted && cmdTokens[len(cmdTokens)-1].text == "}" {
+		cmdTokens = cmdTokens[:len(cmdTokens)-1]
+	}
+
+	// Skip leading env assignments and wrapper commands/flags (sudo, env, command, nice, nohup).
 	idx := 0
 	for idx < len(cmdTokens) {
-		t := cmdTokens[idx]
+		t := cmdTokens[idx].text
 		if isEnvAssignment(t) {
 			idx++
 			continue
 		}
 		base := filepath.Base(t)
-		if base == "command" || base == "env" || base == "sudo" || base == "nohup" || base == "nice" || base == "builtin" {
+		switch base {
+		case "sudo":
+			idx = skipSudoFlags(cmdTokens, idx+1)
+			continue
+		case "env":
+			var splitScript string
+			idx, splitScript = skipEnvFlags(cmdTokens, idx+1)
+			if splitScript != "" {
+				if r := checkLegacyShellCommandDepth(splitScript, depth+1); r != "" {
+					return r
+				}
+			}
+			continue
+		case "nice":
+			idx = skipNiceFlags(cmdTokens, idx+1)
+			continue
+		case "command":
+			idx = skipSimpleWrapperFlags(cmdTokens, idx+1)
+			continue
+		case "nohup", "builtin", "time":
 			idx++
 			continue
 		}
@@ -417,12 +504,15 @@ func checkShellSegment(seg string, depth int) string {
 		return ""
 	}
 
-	execBase := filepath.Base(cmdTokens[idx])
+	execBase := filepath.Base(cmdTokens[idx].text)
 	if execBase == "bakguard" {
 		return ""
 	}
 
-	args := cmdTokens[idx+1:]
+	args := make([]string, 0, len(cmdTokens)-(idx+1))
+	for _, tok := range cmdTokens[idx+1:] {
+		args = append(args, tok.text)
+	}
 	switch execBase {
 	case "cp", "mv", "install":
 		posArgs, targetDir := extractPositionalArgs(args, true)
@@ -430,8 +520,7 @@ func checkShellSegment(seg string, depth int) string {
 			if r := checkLegacyTargetPath(targetDir); r != "" {
 				return r
 			}
-		}
-		if len(posArgs) >= 2 {
+		} else if len(posArgs) >= 2 {
 			dst := posArgs[len(posArgs)-1]
 			if r := checkLegacyTargetPath(dst); r != "" {
 				return r
@@ -452,6 +541,89 @@ func checkShellSegment(seg string, depth int) string {
 	return ""
 }
 
+func skipSudoFlags(tokens []shellToken, start int) int {
+	for i := start; i < len(tokens); i++ {
+		a := tokens[i].text
+		if a == "--" {
+			return i + 1
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return i
+		}
+		switch a {
+		case "-u", "-g", "-h", "-p", "-r", "-t", "-C", "-D", "-R", "-T", "-U",
+			"--user", "--group", "--host", "--prompt", "--role", "--type",
+			"--close-from", "--chdir", "--chroot", "--command-timeout", "--other-user":
+			if i+1 < len(tokens) {
+				i++
+			}
+		}
+	}
+	return len(tokens)
+}
+
+func skipEnvFlags(tokens []shellToken, start int) (int, string) {
+	for i := start; i < len(tokens); i++ {
+		a := tokens[i].text
+		if a == "--" {
+			return i + 1, ""
+		}
+		if isEnvAssignment(a) {
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return i, ""
+		}
+		if a == "-S" || a == "--split-string" {
+			if i+1 < len(tokens) {
+				return len(tokens), tokens[i+1].text
+			}
+			return len(tokens), ""
+		}
+		if strings.HasPrefix(a, "--split-string=") {
+			return len(tokens), strings.TrimPrefix(a, "--split-string=")
+		}
+		switch a {
+		case "-u", "-C", "--unset", "--chdir":
+			if i+1 < len(tokens) {
+				i++
+			}
+		}
+	}
+	return len(tokens), ""
+}
+
+func skipNiceFlags(tokens []shellToken, start int) int {
+	for i := start; i < len(tokens); i++ {
+		a := tokens[i].text
+		if a == "--" {
+			return i + 1
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return i
+		}
+		if a == "-n" || a == "--adjustment" {
+			if i+1 < len(tokens) {
+				i++
+			}
+		}
+	}
+	return len(tokens)
+}
+
+func skipSimpleWrapperFlags(tokens []shellToken, start int) int {
+	for i := start; i < len(tokens); i++ {
+		a := tokens[i].text
+		if a == "--" {
+			return i + 1
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return i
+		}
+	}
+	return len(tokens)
+}
+
 func extractShellCScript(args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -463,19 +635,6 @@ func extractShellCScript(args []string) string {
 		}
 	}
 	return ""
-}
-
-func parseRedirectToken(tok string) (target string, hasInline bool, isRedir bool) {
-	prefixes := []string{"1>>", "2>>", "&>>", "1>", "2>", "&>", ">|", ">>", ">"}
-	for _, p := range prefixes {
-		if tok == p {
-			return "", false, true
-		}
-		if strings.HasPrefix(tok, p) && len(tok) > len(p) {
-			return tok[len(p):], true, true
-		}
-	}
-	return "", false, false
 }
 
 func isEnvAssignment(tok string) bool {
@@ -506,9 +665,13 @@ func extractPositionalArgs(args []string, supportsTargetDir bool) (pos []string,
 			continue
 		}
 		if supportsTargetDir {
-			if a == "-t" && i+1 < len(args) {
+			if (a == "-t" || a == "--target-directory") && i+1 < len(args) {
 				targetDir = args[i+1]
 				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-t") && len(a) > 2 {
+				targetDir = a[2:]
 				continue
 			}
 			if strings.HasPrefix(a, "--target-directory=") {
