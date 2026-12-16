@@ -22,3 +22,7 @@ coverage.out
 .vscode/
 *.swp
 *.swo
+
+# Worktrees & agent scratch
+.worktrees/
+.superpowers/
