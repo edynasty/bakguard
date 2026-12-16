@@ -218,16 +218,9 @@ func newServerStartCmd(app *appContext) *cobra.Command {
 				return closeErr
 			case <-sigCtx.Done():
 				loopCancel()
-				shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				shutErr := httpSrv.Shutdown(shutCtx)
-				shutCancel()
-
-				serveErr := <-serveErrCh
-				if errors.Is(serveErr, http.ErrServerClosed) {
-					serveErr = nil
-				}
+				shutErr := shutdownHTTPServer(httpSrv, serveErrCh, 10*time.Second)
 				closeErr := srv.Close()
-				return errors.Join(shutErr, serveErr, closeErr)
+				return errors.Join(shutErr, closeErr)
 			}
 		},
 	}
@@ -385,6 +378,26 @@ func newServerExportRecoveryKitCmd(app *appContext) *cobra.Command {
 	f.StringVar(&serverCfgPath, "config", "", "path to server.yaml configuration file")
 	f.StringVar(&outPath, "out", "", "output JSON path for recovery kit (written with 0600 permissions)")
 	return cmd
+}
+
+func shutdownHTTPServer(httpSrv *http.Server, serveErrCh <-chan error, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), timeout)
+	shutErr := httpSrv.Shutdown(shutCtx)
+	shutCancel()
+
+	var forceCloseErr error
+	if shutErr != nil {
+		forceCloseErr = httpSrv.Close()
+	}
+
+	serveErr := <-serveErrCh
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(shutErr, forceCloseErr, serveErr)
 }
 
 func resolveServerConfigFlag(localFlag, persistentFlag string) string {

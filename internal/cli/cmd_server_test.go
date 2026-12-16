@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -506,6 +507,64 @@ func TestCLIServerStartWithOffloadAndValidation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server start with offload did not shut down within timeout")
+	}
+}
+
+func TestCLIServerShutdownTimeoutForcesClose(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	defer close(releaseHandler)
+
+	httpSrv := &http.Server{
+		Addr:              ln.Addr().String(),
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(inHandler)
+			<-releaseHandler
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- httpSrv.Serve(ln)
+	}()
+
+	clientErrCh := make(chan error, 1)
+	go func() {
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, reqErr := client.Get("http://" + ln.Addr().String() + "/stalled")
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		clientErrCh <- reqErr
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client request never reached stalled handler")
+	}
+
+	shutErr := cli.ShutdownHTTPServer(httpSrv, serveErrCh, 30*time.Millisecond)
+	if !errors.Is(shutErr, context.DeadlineExceeded) {
+		t.Fatalf("ShutdownHTTPServer error = %v, want context.DeadlineExceeded", shutErr)
+	}
+
+	// Forced httpSrv.Close() must immediately terminate the stalled active TCP connection
+	// rather than leaving it open until the 5s client timeout.
+	select {
+	case reqErr := <-clientErrCh:
+		if reqErr == nil {
+			t.Fatal("expected stalled HTTP request to fail after forced server close, got nil")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("stalled active HTTP connection remained open after Shutdown timeout (expected forced Close)")
 	}
 }
 
