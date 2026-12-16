@@ -99,6 +99,17 @@ At startup, `bakguard server` inspects `data_dir/repo.json` and your config:
 
 ### 1. Prepare Directory & Configuration
 
+If `ghcr.io/edynasty/bakguard:latest` is not yet published to GHCR (or you are deploying from source), build and tag the image locally from the repository root first:
+
+```bash
+cd /path/to/bakguard
+docker build -f deploy/Dockerfile -t ghcr.io/edynasty/bakguard:latest .
+```
+
+*(Alternatively, you can run directly inside the repository's `deploy/` directory via `docker compose -f deploy/docker-compose.yml up -d --build` after creating `deploy/data` and `deploy/server.yaml`, because `deploy/docker-compose.yml` sets `build.context: ..` relative to `deploy/`.)*
+
+Then prepare a standalone runtime directory (e.g., `~/bakguard-server`):
+
 ```bash
 mkdir -p ~/bakguard-server/data ~/bakguard-server/credentials
 cd ~/bakguard-server
@@ -178,10 +189,10 @@ sudo install -m 0755 dist/bakguard-linux-amd64 /usr/local/bin/bakguard
 # 2. Create service user and directories
 sudo useradd --system --home-dir /var/lib/bakguard --shell /usr/sbin/nologin bakguard
 sudo mkdir -p /var/lib/bakguard /etc/bakguard/credentials
-sudo chown -R bakguard:bakguard /var/lib/bakguard
+sudo chown -R bakguard:bakguard /var/lib/bakguard /etc/bakguard/credentials
 sudo chmod 0700 /etc/bakguard/credentials
 
-# 3. Install hardened unit & config
+# 3. Install hardened unit & config (readable by bakguard user: root:bakguard 0640 or bakguard:bakguard 0600)
 sudo cp deploy/server.example.yaml /etc/bakguard/server.yaml
 # Edit /etc/bakguard/server.yaml: set listen_addr: "127.0.0.1:8787" and data_dir: "/var/lib/bakguard"
 sudo chown root:bakguard /etc/bakguard/server.yaml
