@@ -281,3 +281,40 @@ type InstallAgentRequest struct {
 	Harness  string `json:"harness"`
 	WithHook bool   `json:"with_hook"`
 }
+
+// RelocateVaultRequest moves the local Agent backup vault to a new directory path.
+type RelocateVaultRequest struct {
+	NewPath   string `json:"new_path"`
+	RemoveOld bool   `json:"remove_old"`
+}
+
+// RelocateVaultResponse summarizes a completed local vault relocation.
+type RelocateVaultResponse struct {
+	OldPath    string `json:"old_path"`
+	NewPath    string `json:"new_path"`
+	FilesMoved int    `json:"files_moved"`
+	BytesMoved int64  `json:"bytes_moved"`
+	OldRemoved bool   `json:"old_removed"`
+}
+
+// MigrateLocationRequest transfers Agent backup snapshots between any two storage locations.
+// Source and Destination may be "local" or any configured connector name.
+type MigrateLocationRequest struct {
+	Source           string   `json:"source"`
+	Destination      string   `json:"destination"`
+	SnapshotIDs      []string `json:"snapshot_ids,omitempty"`
+	SwitchAutoSync   bool     `json:"switch_auto_sync"`
+	DeactivateSource bool     `json:"deactivate_source"`
+}
+
+// MigrateLocationResponse reports transferred snapshots/blobs and routing updates.
+type MigrateLocationResponse struct {
+	Source               string   `json:"source"`
+	Destination          string   `json:"destination"`
+	SnapshotsTransferred int      `json:"snapshots_transferred"`
+	SnapshotsSkipped     int      `json:"snapshots_skipped"`
+	BlobsTransferred     int      `json:"blobs_transferred"`
+	BlobsDeduped         int      `json:"blobs_deduped"`
+	BytesTransferred     int64    `json:"bytes_transferred"`
+	AutoSyncRemotes      []string `json:"auto_sync_remotes"`
+}

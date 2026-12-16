@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, isWailsRuntime } from '../api';
-import { connectorTypeDesc, connectorTypeLabel, t } from '../i18n';
+import { connectorTypeDesc, connectorTypeLabel, formatBytes, t } from '../i18n';
 import type {
   AuthPromptEvent,
   CloudAdapterEnv,
@@ -12,12 +12,14 @@ import type {
 } from '../types';
 import {
   AlertIcon,
+  ArrowsExchangeIcon,
   CheckCircleIcon,
   CloseIcon,
   ConnectorBrandIcon,
   DownloadCloudIcon,
   ExternalLinkIcon,
   FolderIcon,
+  HardDriveIcon,
   LockIcon,
   PlugIcon,
   PlusIcon,
@@ -27,6 +29,9 @@ import {
 
 interface Props {
   locale: Locale;
+  vaultPath: string;
+  encrypted: boolean;
+  dedupBytes: number;
   catalog: ConnectorTypeSpec[];
   cloudEnv: CloudAdapterEnv;
   connectors: ConnectorView[];
@@ -34,6 +39,8 @@ interface Props {
   onTestResult: (name: string, res: ConnectorTestResponse) => void;
   onChanged: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
+  onRelocateLocal: () => void;
+  onMigrateFrom: (source: string) => void;
   openAddSignal: number;
   editTargetName: string;
   onClearEditTarget: () => void;
@@ -134,6 +141,9 @@ function protocolTargetLabel(type: string): string {
 
 export function ConnectorsView({
   locale,
+  vaultPath,
+  encrypted,
+  dedupBytes,
   catalog,
   cloudEnv,
   connectors,
@@ -141,6 +151,8 @@ export function ConnectorsView({
   onTestResult,
   onChanged,
   onNotify,
+  onRelocateLocal,
+  onMigrateFrom,
   openAddSignal,
   editTargetName,
   onClearEditTarget,
@@ -360,22 +372,89 @@ export function ConnectorsView({
 
   const isDirectOAuth = effectiveType === 'gdrive' || effectiveType === 'onedrive';
 
+  const handleToggleAutoSync = async (name: string, enabled: boolean) => {
+    setBusyMap((m) => ({ ...m, [name]: 'route' }));
+    try {
+      await api.setConnectorAutoSync(name, enabled);
+      onNotify(
+        enabled
+          ? t(locale, 'autoRouteEnabledMsg', { name })
+          : t(locale, 'autoRouteDisabledMsg', { name }),
+      );
+      onChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusyMap((m) => ({ ...m, [name]: '' }));
+    }
+  };
+
   return (
     <div className="content-scroll">
       <div style={{ maxWidth: 1100, display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {/* Primary Local Agent Backup Location */}
+        <div className="local-location-card">
+          <div className="local-location-main">
+            <div className="connector-icon" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+              <HardDriveIcon size={20} />
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 15, fontWeight: 650, letterSpacing: '-0.015em' }}>
+                  {t(locale, 'localLocationTitle')}
+                </span>
+                <span className={`pill ${encrypted ? 'pill-green' : 'pill-amber'}`}>
+                  <LockIcon size={10} />
+                  {encrypted ? t(locale, 'encrypted') : t(locale, 'unencrypted')}
+                </span>
+                <span className="pill">{formatBytes(dedupBytes)}</span>
+              </div>
+              <div style={{ fontSize: 12.2, color: 'var(--text-secondary)', marginTop: 3 }}>
+                {t(locale, 'localLocationDesc')}
+              </div>
+              <div className="mono selectable" style={{ fontSize: 11.8, color: 'var(--text-tertiary)', marginTop: 5 }}>
+                {vaultPath}
+              </div>
+            </div>
+          </div>
+
+          <div className="local-location-actions">
+            {isWailsRuntime() && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => api.revealInFinder(vaultPath)}
+              >
+                <FolderIcon size={13} />
+                {t(locale, 'revealFinder')}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={onRelocateLocal}>
+              <ArrowsExchangeIcon size={13} />
+              {t(locale, 'relocateLocalBtn')}
+            </button>
+            {connectors.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onMigrateFrom('local')}
+              >
+                <UploadCloudIcon size={13} />
+                {t(locale, 'migrateFromHere')}
+              </button>
+            )}
+          </div>
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-0.02em' }}>
+            <div style={{ fontSize: 17, fontWeight: 650, letterSpacing: '-0.02em' }}>
               {t(locale, 'connectorsTitle')}
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
               {t(locale, 'connectorsSubtitle')}
             </div>
           </div>
-          <button type="button" className="btn btn-primary" onClick={openAddWizard}>
-            <PlusIcon size={15} />
-            {t(locale, 'addConnector')}
-          </button>
         </div>
 
         {connectors.length === 0 ? (
@@ -416,6 +495,23 @@ export function ConnectorsView({
                       <div className="connector-target selectable" title={c.target}>
                         {c.target}
                       </div>
+                    </div>
+                    <div
+                      className="loc-autosync-toggle"
+                      title={t(locale, 'autoRouteSwitch')}
+                      style={{ flexShrink: 0 }}
+                    >
+                      <span>{t(locale, 'autoRouteSwitch')}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={c.auto_sync}
+                        className={`apple-switch ${c.auto_sync ? 'checked' : ''}`}
+                        disabled={busy}
+                        onClick={() => handleToggleAutoSync(c.name, !c.auto_sync)}
+                      >
+                        <span className="apple-switch-knob" />
+                      </button>
                     </div>
                   </div>
 
@@ -509,6 +605,16 @@ export function ConnectorsView({
                         {c.auth.authenticated ? t(locale, 'oauthLogout') : t(locale, 'oauthLogin')}
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => onMigrateFrom(c.name)}
+                    >
+                      <ArrowsExchangeIcon size={13} />
+                      {t(locale, 'migrateFromHere')}
+                    </button>
 
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
                       <button

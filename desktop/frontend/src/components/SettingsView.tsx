@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api, isWailsRuntime } from '../api';
 import { retentionLabel, t } from '../i18n';
 import type { Locale, OverviewResponse, RetentionClass, ThemeMode } from '../types';
-import { FolderIcon, SparkleIcon } from './Icons';
+import { ArrowsExchangeIcon, FolderIcon, LockIcon } from './Icons';
 
 interface Props {
   locale: Locale;
@@ -11,6 +11,7 @@ interface Props {
   onThemeChange: (th: ThemeMode) => void;
   overview: OverviewResponse;
   onChanged: () => void;
+  onOpenRelocate: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -23,6 +24,7 @@ export function SettingsView({
   onThemeChange,
   overview,
   onChanged,
+  onOpenRelocate,
   onNotify,
 }: Props) {
   const [retention, setRetention] = useState<RetentionClass>(
@@ -32,7 +34,6 @@ export function SettingsView({
     Math.max(1, Math.round((overview.max_file_size || 1024 * 1024 * 1024) / (1024 * 1024))),
   );
   const [savingDefaults, setSavingDefaults] = useState(false);
-  const [installingHarness, setInstallingHarness] = useState('');
 
   const handleSaveDefaults = async () => {
     setSavingDefaults(true);
@@ -48,19 +49,6 @@ export function SettingsView({
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
       setSavingDefaults(false);
-    }
-  };
-
-  const handleInstallHarness = async (harness: string, withHook: boolean) => {
-    setInstallingHarness(harness);
-    try {
-      await api.installAgentAssets({ harness, with_hook: withHook });
-      onNotify(t(locale, 'agentUpdatedMsg', { harness }));
-      onChanged();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setInstallingHarness('');
     }
   };
 
@@ -130,7 +118,7 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Local Vault */}
+        {/* Local Storage & Identity */}
         <section>
           <div className="section-header">
             <span className="section-title">{t(locale, 'settingsVault')}</span>
@@ -141,17 +129,24 @@ export function SettingsView({
                 <div className="inset-row-title">{t(locale, 'vaultPathLabel')}</div>
                 <div className="inset-row-desc mono selectable">{overview.vault_path}</div>
               </div>
-              {isWailsRuntime() && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => api.revealInFinder(overview.vault_path)}
-                >
-                  <FolderIcon size={13} />
-                  {t(locale, 'revealFinder')}
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                {isWailsRuntime() && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => api.revealInFinder(overview.vault_path)}
+                  >
+                    <FolderIcon size={13} />
+                    {t(locale, 'revealFinder')}
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" onClick={onOpenRelocate}>
+                  <ArrowsExchangeIcon size={13} />
+                  {t(locale, 'relocateLocalBtn')}
                 </button>
-              )}
+              </div>
             </div>
+
             <div className="inset-row">
               <div className="inset-row-label">
                 <div className="inset-row-title">{t(locale, 'configPathLabel')}</div>
@@ -168,19 +163,27 @@ export function SettingsView({
                 </button>
               )}
             </div>
+
+            <div className="inset-row">
+              <div className="inset-row-label">
+                <div className="inset-row-title">{t(locale, 'localEncryptionLabel')}</div>
+              </div>
+              <span className={`pill ${overview.encrypted ? 'pill-green' : 'pill-amber'}`}>
+                <LockIcon size={10} />
+                {overview.encrypted ? t(locale, 'encrypted') : t(locale, 'unencrypted')}
+              </span>
+            </div>
+
             <div className="inset-row">
               <div className="inset-row-label">
                 <div className="inset-row-title">{t(locale, 'hostIDLabel')}</div>
                 <div className="inset-row-desc mono selectable">{overview.host_id}</div>
               </div>
-              <span className={`pill ${overview.encrypted ? 'pill-green' : 'pill-amber'}`}>
-                {overview.encrypted ? t(locale, 'encrypted') : t(locale, 'unencrypted')}
-              </span>
             </div>
           </div>
         </section>
 
-        {/* Defaults */}
+        {/* Default Policy */}
         <section>
           <div className="section-header">
             <span className="section-title">{t(locale, 'settingsDefaults')}</span>
@@ -226,62 +229,6 @@ export function SettingsView({
                 {t(locale, 'saveDefaultsBtn')}
               </button>
             </div>
-          </div>
-        </section>
-
-        {/* AI Agent Harnesses */}
-        <section>
-          <div className="section-header">
-            <span className="section-title">{t(locale, 'settingsAgents')}</span>
-          </div>
-          <div className="inset-group">
-            {(overview.agent_harnesses || []).map((h) => {
-              const busy = installingHarness === h.harness;
-              const supportsHook = h.harness === 'antigravity' || h.harness === 'claude';
-              return (
-                <div key={h.harness} className="inset-row">
-                  <div className="inset-row-label">
-                    <div className="inset-row-title" style={{ display: 'flex', alignItems: 'center', gap: 7, textTransform: 'capitalize' }}>
-                      <SparkleIcon size={14} style={{ color: 'var(--accent)' }} />
-                      <span>{h.harness}</span>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-                      <span className={`pill ${h.rule_installed ? 'pill-green' : ''}`}>
-                        {t(locale, 'agentRule')}: {h.rule_installed ? t(locale, 'agentInstalled') : t(locale, 'agentNotInstalled')}
-                      </span>
-                      <span className={`pill ${h.skill_installed ? 'pill-green' : ''}`}>
-                        {t(locale, 'agentSkill')}: {h.skill_installed ? t(locale, 'agentInstalled') : t(locale, 'agentNotInstalled')}
-                      </span>
-                      {supportsHook && (
-                        <span className={`pill ${h.hook_installed ? 'pill-accent' : ''}`}>
-                          {t(locale, 'agentHook')}: {h.hook_installed ? t(locale, 'agentInstalled') : t(locale, 'agentNotInstalled')}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy}
-                      onClick={() => handleInstallHarness(h.harness, false)}
-                    >
-                      {t(locale, 'agentInstallBtn')}
-                    </button>
-                    {supportsHook && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={busy}
-                        onClick={() => handleInstallHarness(h.harness, true)}
-                      >
-                        {t(locale, 'agentInstallWithHookBtn')}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </section>
       </div>

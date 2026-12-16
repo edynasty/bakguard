@@ -11,8 +11,12 @@ import type {
   ConnectorView,
   DiffResult,
   ListSnapshotsResponse,
+  MigrateLocationRequest,
+  MigrateLocationResponse,
   OverviewResponse,
   PlatformInfo,
+  RelocateVaultRequest,
+  RelocateVaultResponse,
   RestoreResult,
   SaveSnapshotResponse,
   ScanResponse,
@@ -113,6 +117,12 @@ export const api = {
     pull_index?: boolean;
     snapshot_ids?: string[];
   }) => invoke<SyncResponse>('SyncConnector', [req], req),
+  setConnectorAutoSync: (name: string, enabled: boolean) =>
+    invoke<string[]>('SetConnectorAutoSync', [name, enabled], { name, enabled }),
+  relocateLocalVault: (req: RelocateVaultRequest) =>
+    invoke<RelocateVaultResponse>('RelocateLocalVault', [req], req),
+  migrateLocation: (req: MigrateLocationRequest) =>
+    invoke<MigrateLocationResponse>('MigrateLocation', [req], req),
   authConnectorLogin: (name: string) =>
     invoke<ConnectorAuthStatus>('AuthConnectorLogin', [name], { name }),
   authConnectorLogout: (name: string) =>

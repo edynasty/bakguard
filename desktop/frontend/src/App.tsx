@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { AgentsView } from './components/AgentsView';
 import { ConnectorsView } from './components/ConnectorsView';
-import { PlusIcon, RefreshIcon, SearchIcon } from './components/Icons';
+import { PlusIcon, RefreshIcon, SearchIcon, SparkleIcon } from './components/Icons';
 import { InitVaultView } from './components/InitVaultView';
+import { MigrationView, type MigrateSubTab } from './components/MigrationView';
 import { NewBackupSheet } from './components/NewBackupSheet';
 import { OverviewView } from './components/OverviewView';
-import { ScanAdoptView } from './components/ScanAdoptView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { SnapshotsView } from './components/SnapshotsView';
@@ -50,6 +51,8 @@ export function App() {
   });
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [migrateSubTab, setMigrateSubTab] = useState<MigrateSubTab>('transfer');
+  const [migrateInitialSource, setMigrateInitialSource] = useState<string>('local');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSnapshotID, setSelectedSnapshotID] = useState('');
   const [refreshToken, setRefreshToken] = useState(0);
@@ -62,27 +65,74 @@ export function App() {
   const [syncingAll, setSyncingAll] = useState(false);
   const [authPrompt, setAuthPrompt] = useState<AuthPromptEvent | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-
-  const searchRef = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const toastIDRef = useRef(1);
 
   const notify = useCallback((message: string, isError = false) => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev, { id, message, isError }]);
+    const id = toastIDRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, message, isError }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 4200);
   }, []);
 
-  const loadOverview = useCallback(async () => {
+  // Theme management
+  useEffect(() => {
+    localStorage.setItem('bakguard.theme', theme);
+    const apply = () => {
+      const next = resolveTheme(theme);
+      setResolvedTheme(next);
+      document.documentElement.setAttribute('data-theme', next);
+    };
+    apply();
+    if (theme === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+    return undefined;
+  }, [theme]);
+
+  // Locale persistence
+  useEffect(() => {
+    localStorage.setItem('bakguard.locale', locale);
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  // Global keyboard shortcuts (Cmd+K search)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setActiveTab('records');
+        window.setTimeout(() => searchRef.current?.focus(), 20);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Subscribe to Wails OAuth prompt events
+  useEffect(() => {
+    return api.onAuthPrompt((evt) => {
+      setAuthPrompt(evt);
+    });
+  }, []);
+
+  const loadData = useCallback(async () => {
     try {
       const [ov, cat, env] = await Promise.all([
         api.getOverview(),
         api.listConnectorCatalog(),
-        api.detectCloudAdapters(),
+        api.detectCloudAdapters().catch(() => ({
+          icloud_available: false,
+          rclone_installed: false,
+          rclone_remotes: [],
+        })),
       ]);
       setOverview(ov);
       setCatalog(cat || []);
-      if (env) setCloudEnv(env);
+      setCloudEnv(env);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -91,68 +141,29 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
+    void loadData();
+  }, [loadData, refreshToken]);
 
-  useEffect(() => {
-    localStorage.setItem('bakguard.locale', locale);
-    document.documentElement.lang = locale;
-  }, [locale]);
-
-  useEffect(() => {
-    localStorage.setItem('bakguard.theme', theme);
-    const apply = () => {
-      const next = resolveTheme(theme);
-      setResolvedTheme(next);
-      document.documentElement.dataset.theme = next;
-    };
-    apply();
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const listener = () => {
-      if (theme === 'system') apply();
-    };
-    mq.addEventListener('change', listener);
-    return () => mq.removeEventListener('change', listener);
-  }, [theme]);
-
-  useEffect(() => {
-    return api.onAuthPrompt((ev) => setAuthPrompt(ev));
-  }, []);
-
-  // Global macOS keyboard shortcuts (⌘K search, ⌘N new backup)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
-        if (overview?.initialized) {
-          e.preventDefault();
-          setNewBackupPickMode(null);
-          setNewBackupOpen(true);
-        }
-      } else if (e.key === 'Escape') {
-        setNewBackupOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [overview?.initialized]);
-
-  const handleRefreshAll = useCallback(() => {
+  const handleRefreshAll = () => {
     setRefreshToken((n) => n + 1);
-    void loadOverview();
-  }, [loadOverview]);
+  };
+
+  const openAddLocation = () => {
+    setActiveTab('locations');
+    setOpenAddConnSignal((n) => n + 1);
+  };
+
+  const openMigration = (sub: MigrateSubTab, src = 'local') => {
+    setMigrateSubTab(sub);
+    setMigrateInitialSource(src);
+    setActiveTab('migrate');
+  };
 
   const handleSyncAllPush = async () => {
     setSyncingAll(true);
     try {
       const res = await api.syncConnector({ direction: 'push' });
-      const totalSynced = (res.reports || []).reduce(
-        (acc, r) => acc + (r.manifests_synced?.length || 0),
-        0,
-      );
+      const totalSynced = (res.reports || []).reduce((acc, r) => acc + (r.manifests_synced?.length || 0), 0);
       const totalBlobs = (res.reports || []).reduce((acc, r) => acc + r.blobs_transferred, 0);
       const totalDedup = (res.reports || []).reduce((acc, r) => acc + r.blobs_deduped, 0);
       notify(t(locale, 'syncDone', { synced: totalSynced, blobs: totalBlobs, dedup: totalDedup }));
@@ -177,6 +188,16 @@ export function App() {
           })}`,
         );
       }
+      handleRefreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleConfigureAllAgents = async () => {
+    try {
+      await api.installAgentAssets({ harness: 'all', with_hook: false });
+      notify(t(locale, 'agentsInstallAllDone'));
       handleRefreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
@@ -210,11 +231,15 @@ export function App() {
 
   const tabTitles: Record<NavTab, string> = {
     overview: t(locale, 'navOverview'),
-    snapshots: t(locale, 'navSnapshots'),
-    scan: t(locale, 'navScan'),
-    connectors: t(locale, 'navConnectors'),
+    locations: t(locale, 'navLocations'),
+    agents: t(locale, 'navAgents'),
+    migrate: t(locale, 'navMigrate'),
+    records: t(locale, 'navRecords'),
     settings: t(locale, 'navSettings'),
   };
+
+  const harnesses = overview?.agent_harnesses || [];
+  const readyAgentsCount = harnesses.filter((h) => h.rule_installed && h.skill_installed).length;
 
   return (
     <div className="app-shell">
@@ -226,17 +251,17 @@ export function App() {
         onThemeChange={setTheme}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        vaultPath={overview?.vault_path || ''}
+        agentReadyCount={readyAgentsCount}
+        agentTotalCount={harnesses.length}
         snapshotCount={overview?.stats.snapshot_count || 0}
         connectors={overview?.connectors || []}
         testResults={testResults}
         onOpenConnector={(name) => {
-          setActiveTab('connectors');
+          setActiveTab('locations');
           setEditConnectorName(name);
         }}
-        onAddConnector={() => {
-          setActiveTab('connectors');
-          setOpenAddConnSignal((n) => n + 1);
-        }}
+        onAddConnector={openAddLocation}
       />
 
       <main className="main-area">
@@ -260,8 +285,8 @@ export function App() {
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
-                  if (activeTab !== 'snapshots' && e.target.value.trim()) {
-                    setActiveTab('snapshots');
+                  if (activeTab !== 'records' && e.target.value.trim()) {
+                    setActiveTab('records');
                   }
                 }}
               />
@@ -278,17 +303,33 @@ export function App() {
               <RefreshIcon size={14} />
             </button>
 
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setNewBackupPickMode(null);
-                setNewBackupOpen(true);
-              }}
-            >
-              <PlusIcon size={15} />
-              {t(locale, 'newBackup')}
-            </button>
+            {activeTab === 'agents' ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleConfigureAllAgents}
+              >
+                <SparkleIcon size={14} />
+                {t(locale, 'configureAllAgentsCta')}
+              </button>
+            ) : activeTab === 'records' ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setNewBackupPickMode(null);
+                  setNewBackupOpen(true);
+                }}
+              >
+                <PlusIcon size={14} />
+                {t(locale, 'newBackup')}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={openAddLocation}>
+                <PlusIcon size={15} />
+                {t(locale, 'addLocationCta')}
+              </button>
+            )}
           </div>
         </header>
 
@@ -298,31 +339,70 @@ export function App() {
             overview={overview}
             testResults={testResults}
             syncingAll={syncingAll}
-            onBackupFile={() => {
-              setNewBackupPickMode('file');
-              setNewBackupOpen(true);
-            }}
-            onBackupFolder={() => {
-              setNewBackupPickMode('folder');
-              setNewBackupOpen(true);
-            }}
-            onAddConnector={() => {
-              setActiveTab('connectors');
-              setOpenAddConnSignal((n) => n + 1);
-            }}
-            onOpenScan={() => setActiveTab('scan')}
-            onOpenConnectors={() => setActiveTab('connectors')}
+            onAddLocation={openAddLocation}
+            onOpenAgents={() => setActiveTab('agents')}
+            onOpenMigrateTransfer={() => openMigration('transfer', 'local')}
+            onOpenMigrateRelocate={() => openMigration('relocate', 'local')}
+            onOpenMigrateAdopt={() => openMigration('adopt', 'local')}
+            onOpenLocations={() => setActiveTab('locations')}
             onOpenSnapshot={(id) => {
               setSelectedSnapshotID(id);
-              setActiveTab('snapshots');
+              setActiveTab('records');
             }}
-            onViewAllSnapshots={() => setActiveTab('snapshots')}
+            onViewAllSnapshots={() => setActiveTab('records')}
             onSyncAllPush={handleSyncAllPush}
             onSyncSingle={handleSyncSingle}
           />
         )}
 
-        {overview && activeTab === 'snapshots' && (
+        {overview && activeTab === 'locations' && (
+          <ConnectorsView
+            locale={locale}
+            vaultPath={overview.vault_path}
+            encrypted={overview.encrypted}
+            dedupBytes={overview.stats.unique_blob_size}
+            catalog={catalog}
+            cloudEnv={cloudEnv}
+            connectors={overview.connectors || []}
+            testResults={testResults}
+            onTestResult={(name, res) =>
+              setTestResults((prev) => ({ ...prev, [name]: res }))
+            }
+            onChanged={handleRefreshAll}
+            onNotify={notify}
+            onRelocateLocal={() => openMigration('relocate', 'local')}
+            onMigrateFrom={(src) => openMigration('transfer', src)}
+            openAddSignal={openAddConnSignal}
+            editTargetName={editConnectorName}
+            onClearEditTarget={() => setEditConnectorName('')}
+            authPrompt={authPrompt}
+            onClearAuthPrompt={() => setAuthPrompt(null)}
+          />
+        )}
+
+        {overview && activeTab === 'agents' && (
+          <AgentsView
+            locale={locale}
+            overview={overview}
+            onChanged={handleRefreshAll}
+            onOpenLocations={() => setActiveTab('locations')}
+            onNotify={notify}
+          />
+        )}
+
+        {overview && activeTab === 'migrate' && (
+          <MigrationView
+            locale={locale}
+            overview={overview}
+            initialSubTab={migrateSubTab}
+            initialSource={migrateInitialSource}
+            onChanged={handleRefreshAll}
+            onOpenLocations={openAddLocation}
+            onNotify={notify}
+          />
+        )}
+
+        {overview && activeTab === 'records' && (
           <SnapshotsView
             locale={locale}
             searchQuery={searchQuery}
@@ -334,36 +414,6 @@ export function App() {
           />
         )}
 
-        {overview && activeTab === 'scan' && (
-          <ScanAdoptView
-            locale={locale}
-            defaultDir={overview.default_scan_dir}
-            defaultRetention={overview.default_retention_class}
-            onChanged={handleRefreshAll}
-            onNotify={notify}
-          />
-        )}
-
-        {overview && activeTab === 'connectors' && (
-          <ConnectorsView
-            locale={locale}
-            catalog={catalog}
-            cloudEnv={cloudEnv}
-            connectors={overview.connectors || []}
-            testResults={testResults}
-            onTestResult={(name, res) =>
-              setTestResults((prev) => ({ ...prev, [name]: res }))
-            }
-            onChanged={handleRefreshAll}
-            onNotify={notify}
-            openAddSignal={openAddConnSignal}
-            editTargetName={editConnectorName}
-            onClearEditTarget={() => setEditConnectorName('')}
-            authPrompt={authPrompt}
-            onClearAuthPrompt={() => setAuthPrompt(null)}
-          />
-        )}
-
         {overview && activeTab === 'settings' && (
           <SettingsView
             locale={locale}
@@ -372,29 +422,25 @@ export function App() {
             onThemeChange={setTheme}
             overview={overview}
             onChanged={handleRefreshAll}
+            onOpenRelocate={() => openMigration('relocate', 'local')}
             onNotify={notify}
           />
         )}
       </main>
 
-      {newBackupOpen && overview && (
+      {overview && newBackupOpen && (
         <NewBackupSheet
           locale={locale}
-          initialPickMode={newBackupPickMode}
           defaultRetention={overview.default_retention_class}
-          hasAutoSyncRemotes={(overview.auto_sync_remotes || []).length > 0}
-          onClose={() => setNewBackupOpen(false)}
-          onSaved={(snapID, warning) => {
+          hasAutoSyncRemotes={overview.auto_sync_remotes.length > 0}
+          initialPickMode={newBackupPickMode}
+          onClose={() => {
             setNewBackupOpen(false);
+            setNewBackupPickMode(null);
+          }}
+          onSaved={(snapID) => {
             setSelectedSnapshotID(snapID);
-            notify(
-              warning
-                ? `${t(locale, 'snapshotCreated')} (${warning})`
-                : `${t(locale, 'snapshotCreated')} · ${snapID.slice(0, 12)}`,
-              Boolean(warning),
-            );
             handleRefreshAll();
-            setActiveTab('snapshots');
           }}
           onNotify={notify}
         />
@@ -408,10 +454,11 @@ export function App() {
 function ToastHost({ toasts }: { toasts: Toast[] }) {
   if (toasts.length === 0) return null;
   return (
-    <div className="toast-container" role="status" aria-live="polite">
+    <div className="toast-host" aria-live="polite">
       {toasts.map((item) => (
-        <div key={item.id} className={`toast ${item.isError ? 'error' : 'success'}`}>
-          {item.message}
+        <div key={item.id} className={`toast ${item.isError ? 'err' : 'ok'}`}>
+          <span className="toast-dot" />
+          <span>{item.message}</span>
         </div>
       ))}
     </div>

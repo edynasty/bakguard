@@ -241,6 +241,16 @@ export function CheckCircleIcon(p: IconProps) {
   );
 }
 
+export function ArrowsExchangeIcon(p: IconProps) {
+  return (
+    <Base {...p}>
+      <path d="M7 16l-4-4 4-4" />
+      <path d="M3 12h18" />
+      <path d="M17 8l4 4-4 4" />
+    </Base>
+  );
+}
+
 export function AlertIcon(p: IconProps) {
   return (
     <Base {...p}>

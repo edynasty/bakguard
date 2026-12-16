@@ -157,6 +157,21 @@ func (a *App) SyncConnector(req appservice.SyncRequest) (*appservice.SyncRespons
 	return a.svc.SyncConnector(a.callCtx(), req)
 }
 
+// SetConnectorAutoSync toggles whether a storage location receives automatic Agent backups.
+func (a *App) SetConnectorAutoSync(name string, enabled bool) ([]string, error) {
+	return a.svc.SetConnectorAutoSync(a.callCtx(), name, enabled)
+}
+
+// RelocateLocalVault moves the local Agent backup repository to a new path and updates config.yaml.
+func (a *App) RelocateLocalVault(req appservice.RelocateVaultRequest) (*appservice.RelocateVaultResponse, error) {
+	return a.svc.RelocateLocalVault(a.callCtx(), req)
+}
+
+// MigrateLocation transfers Agent snapshots between any two managed locations and optionally updates routing.
+func (a *App) MigrateLocation(req appservice.MigrateLocationRequest) (*appservice.MigrateLocationResponse, error) {
+	return a.svc.MigrateLocation(a.callCtx(), req)
+}
+
 // AuthConnectorLogin starts OAuth2 login for a Google Drive or OneDrive connector.
 func (a *App) AuthConnectorLogin(name string) (*appservice.ConnectorAuthStatus, error) {
 	return a.svc.AuthConnectorLogin(a.callCtx(), name)

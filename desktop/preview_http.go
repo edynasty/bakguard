@@ -157,6 +157,27 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.SyncConnector(req)
+	case "SetConnectorAutoSync":
+		var req struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.SetConnectorAutoSync(req.Name, req.Enabled)
+	case "RelocateLocalVault":
+		var req appservice.RelocateVaultRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.RelocateLocalVault(req)
+	case "MigrateLocation":
+		var req appservice.MigrateLocationRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.MigrateLocation(req)
 	case "AuthConnectorLogin":
 		var req struct {
 			Name string `json:"name"`

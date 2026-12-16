@@ -1,7 +1,7 @@
 export type Locale = 'zh-CN' | 'en';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type RetentionClass = 'ephemeral' | 'working' | 'milestone' | 'archive';
-export type NavTab = 'overview' | 'snapshots' | 'scan' | 'connectors' | 'settings';
+export type NavTab = 'overview' | 'locations' | 'agents' | 'migrate' | 'records' | 'settings';
 
 export interface PlatformInfo {
   os: string;
@@ -364,4 +364,36 @@ export interface AuthPromptEvent {
   user_code?: string;
   verify_uri?: string;
   message?: string;
+}
+
+export interface RelocateVaultRequest {
+  new_path: string;
+  remove_old: boolean;
+}
+
+export interface RelocateVaultResponse {
+  old_path: string;
+  new_path: string;
+  files_moved: number;
+  bytes_moved: number;
+  old_removed: boolean;
+}
+
+export interface MigrateLocationRequest {
+  source: string;
+  destination: string;
+  snapshot_ids?: string[];
+  switch_auto_sync: boolean;
+  deactivate_source: boolean;
+}
+
+export interface MigrateLocationResponse {
+  source: string;
+  destination: string;
+  snapshots_transferred: number;
+  snapshots_skipped: number;
+  blobs_transferred: number;
+  blobs_deduped: number;
+  bytes_transferred: number;
+  auto_sync_remotes: string[];
 }

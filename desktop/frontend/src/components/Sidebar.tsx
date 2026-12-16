@@ -2,15 +2,17 @@ import type { ReactNode } from 'react';
 import { t } from '../i18n';
 import type { ConnectorTestResponse, ConnectorView, Locale, NavTab, ThemeMode } from '../types';
 import {
+  ArrowsExchangeIcon,
   ClockLayersIcon,
   ConnectorBrandIcon,
+  HardDriveIcon,
   MoonIcon,
   OverviewIcon,
   PlugIcon,
   PlusIcon,
-  ScanBroomIcon,
   SettingsIcon,
   ShieldCheckIcon,
+  SparkleIcon,
   SunIcon,
 } from './Icons';
 
@@ -22,6 +24,9 @@ interface Props {
   onThemeChange: (th: ThemeMode) => void;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  vaultPath: string;
+  agentReadyCount: number;
+  agentTotalCount: number;
   snapshotCount: number;
   connectors: ConnectorView[];
   testResults: Record<string, ConnectorTestResponse>;
@@ -37,26 +42,35 @@ export function Sidebar({
   onThemeChange,
   activeTab,
   onSelectTab,
+  vaultPath,
+  agentReadyCount,
+  agentTotalCount,
   snapshotCount,
   connectors,
   testResults,
   onOpenConnector,
   onAddConnector,
 }: Props) {
-  const navItems: { id: NavTab; label: string; icon: ReactNode; badge?: number }[] = [
+  const navItems: { id: NavTab; label: string; icon: ReactNode; badge?: string | number }[] = [
     { id: 'overview', label: t(locale, 'navOverview'), icon: <OverviewIcon size={15} /> },
     {
-      id: 'snapshots',
-      label: t(locale, 'navSnapshots'),
+      id: 'locations',
+      label: t(locale, 'navLocations'),
+      icon: <PlugIcon size={15} />,
+      badge: connectors.length + 1,
+    },
+    {
+      id: 'agents',
+      label: t(locale, 'navAgents'),
+      icon: <SparkleIcon size={15} />,
+      badge: agentTotalCount > 0 ? `${agentReadyCount}/${agentTotalCount}` : undefined,
+    },
+    { id: 'migrate', label: t(locale, 'navMigrate'), icon: <ArrowsExchangeIcon size={15} /> },
+    {
+      id: 'records',
+      label: t(locale, 'navRecords'),
       icon: <ClockLayersIcon size={15} />,
       badge: snapshotCount > 0 ? snapshotCount : undefined,
-    },
-    { id: 'scan', label: t(locale, 'navScan'), icon: <ScanBroomIcon size={15} /> },
-    {
-      id: 'connectors',
-      label: t(locale, 'navConnectors'),
-      icon: <PlugIcon size={15} />,
-      badge: connectors.length > 0 ? connectors.length : undefined,
     },
   ];
 
@@ -84,7 +98,7 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="sidebar-nav" aria-label="Primary">
+      <nav className="sidebar-nav" aria-label="Main">
         {navItems.map((item) => (
           <button
             key={item.id}
@@ -109,13 +123,25 @@ export function Sidebar({
             aria-label={t(locale, 'sidebarAddConnector')}
             onClick={onAddConnector}
           >
-            <PlusIcon size={14} />
+            <PlusIcon size={13} />
           </button>
         </div>
 
         <div className="sidebar-connectors-list">
+          <button
+            type="button"
+            className="sidebar-conn-row"
+            onClick={() => onSelectTab('locations')}
+            title={vaultPath}
+          >
+            <span className="status-dot ok" />
+            <HardDriveIcon size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <span className="sidebar-conn-name">{t(locale, 'sidebarLocalLocation')}</span>
+            <span className="sidebar-conn-type">LOCAL</span>
+          </button>
+
           {connectors.length === 0 ? (
-            <div className="sidebar-empty-hint">{t(locale, 'sidebarNoConnectors')}</div>
+            <div className="sidebar-empty">{t(locale, 'sidebarNoConnectors')}</div>
           ) : (
             connectors.map((c) => (
               <button
