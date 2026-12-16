@@ -390,4 +390,111 @@ func TestServerClientContractAndSearch(t *testing.T) {
 			t.Fatalf("GetSnapshot special = %+v (err=%v)", gotM, err)
 		}
 	})
+
+	t.Run("HostPrefixScopedRepoSyncAndList", func(t *testing.T) {
+		hostATok, hostAHash, err := server.GenerateToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := server.New(server.Config{
+			DataDir: t.TempDir(),
+			Tokens: []server.TokenRule{
+				{Name: "rw", TokenHash: rwHash, Scopes: []string{"read", "write"}},
+				{Name: "host-a", TokenHash: hostAHash, Scopes: []string{"read", "write"}, HostPrefix: "host-a"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srv.Close() }()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		// Seed another host's snapshot & blob using unrestricted token.
+		otherStore, _ := local.New("other", "local", t.TempDir())
+		otherRepo, _ := cas.InitRepo(ctx, otherStore, cas.InitOptions{Encrypt: false})
+		otherDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(otherDir, "other.txt"), []byte("host-b secret"), 0o600)
+		otherEng := &snapshot.Engine{Repo: otherRepo, HostID: "host-b-1"}
+		if _, err := otherEng.Save(ctx, snapshot.SaveOptions{Path: filepath.Join(otherDir, "other.txt")}); err != nil {
+			t.Fatal(err)
+		}
+		adminClient, err := serverclient.New(serverclient.Config{
+			Name:        "admin-push",
+			Endpoint:    ts.URL,
+			BearerToken: rwTok,
+			HTTPClient:  ts.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminRepo, _ := cas.OpenRepo(ctx, adminClient, nil)
+		if _, err := syncer.Push(ctx, otherRepo, nil, adminRepo, config.RemoteConfig{Name: "admin-push", Type: "server", TrustPrivate: true}, syncer.PushOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		// host-a client with empty Prefix runs OpenRepo, Push, ListManifestKeys, ListBlobKeys, List(""), List("repo.json"), and Pull.
+		localStoreA, _ := local.New("local-a", "local", t.TempDir())
+		localRepoA, _ := cas.InitRepo(ctx, localStoreA, cas.InitOptions{Encrypt: false})
+		dirA := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dirA, "a.txt"), []byte("host-a data"), 0o600)
+		engA := &snapshot.Engine{Repo: localRepoA, HostID: "host-a-1"}
+		snapA, err := engA.Save(ctx, snapshot.SaveOptions{Path: filepath.Join(dirA, "a.txt"), Reason: "host-a sync"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		clientA, err := serverclient.New(serverclient.Config{
+			Name:        "host-a-client",
+			Endpoint:    ts.URL,
+			BearerToken: hostATok,
+			HTTPClient:  ts.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srvRepoA, err := cas.OpenRepo(ctx, clientA, nil)
+		if err != nil {
+			t.Fatalf("OpenRepo(host_prefix): %v", err)
+		}
+		if _, err := syncer.Push(ctx, localRepoA, nil, srvRepoA, config.RemoteConfig{Name: "host-a-client", Type: "server", TrustPrivate: true}, syncer.PushOptions{}); err != nil {
+			t.Fatalf("syncer.Push(host_prefix): %v", err)
+		}
+
+		mKeys, err := srvRepoA.ListManifestKeys(ctx)
+		if err != nil {
+			t.Fatalf("ListManifestKeys(host_prefix): %v", err)
+		}
+		if len(mKeys) != 1 {
+			t.Fatalf("ListManifestKeys(host_prefix) = %+v, want 1 manifest", mKeys)
+		}
+		bKeys, err := srvRepoA.ListBlobKeys(ctx)
+		if err != nil {
+			t.Fatalf("ListBlobKeys(host_prefix): %v", err)
+		}
+		if len(bKeys) != 1 {
+			t.Fatalf("ListBlobKeys(host_prefix) = %+v, want 1 blob", bKeys)
+		}
+		if _, err := clientA.List(ctx, "repo.json"); err != nil {
+			t.Fatalf("List(repo.json, host_prefix): %v", err)
+		}
+		allObjs, err := clientA.List(ctx, "")
+		if err != nil {
+			t.Fatalf("List(\"\", host_prefix): %v", err)
+		}
+		if len(allObjs) != 3 { // repo.json + 1 blob + 1 manifest
+			t.Fatalf("List(\"\", host_prefix) = %+v, want 3 objects", allObjs)
+		}
+
+		// Pull into a second local repo using host-a token.
+		pullStore, _ := local.New("pull-a", "local", t.TempDir())
+		pullRepo, _ := cas.InitRepo(ctx, pullStore, cas.InitOptions{Encrypt: false})
+		pullRep, err := syncer.Pull(ctx, pullRepo, nil, srvRepoA, config.RemoteConfig{Name: "host-a-client", Type: "server"}, syncer.PullOptions{})
+		if err != nil {
+			t.Fatalf("syncer.Pull(host_prefix): %v", err)
+		}
+		if len(pullRep.ManifestsSynced) != 1 || pullRep.ManifestsSynced[0] != snapA.SnapshotID {
+			t.Fatalf("unexpected pullRep: %+v", pullRep)
+		}
+	})
 }

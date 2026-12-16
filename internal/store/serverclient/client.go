@@ -291,11 +291,13 @@ func (c *Client) List(ctx context.Context, prefix string) ([]store.ObjectInfo, e
 		addItems(items)
 	}
 
-	items, err := c.listEndpoint(ctx, "/api/v1/objects", prefix)
-	if err != nil {
-		return nil, err
+	if canMatchNonReservedObject(prefix) {
+		items, err := c.listEndpoint(ctx, "/api/v1/objects", prefix)
+		if err != nil {
+			return nil, err
+		}
+		addItems(items)
 	}
-	addItems(items)
 
 	out := make([]store.ObjectInfo, 0, len(seen))
 	for _, it := range seen {
@@ -578,6 +580,21 @@ func (c *Client) redactError(err error) error {
 		return err
 	}
 	return errors.New(msg)
+}
+
+func canMatchNonReservedObject(prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	if prefix == cas.RepoConfigKey {
+		return false
+	}
+	for _, res := range []string{"locks", "blobs", "manifests"} {
+		if prefix == res || strings.HasPrefix(prefix, res+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 func parseCASBlobKey(key string) (string, bool) {

@@ -712,23 +712,13 @@ func (s *Server) handlePostSnapshot(w http.ResponseWriter, r *http.Request, rule
 		return
 	}
 
-	var m cas.ManifestV1
-	if err := json.Unmarshal(raw, &m); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid snapshot manifest json")
+	m, err := decodeManifestObjectJSON(raw)
+	if err != nil {
+		writeManifestValidationError(w, err)
 		return
 	}
-	if m.SchemaVersion == 0 {
-		m.SchemaVersion = cas.SchemaVersion
-	} else if m.SchemaVersion != cas.SchemaVersion {
-		writeJSONError(w, http.StatusBadRequest, "unsupported manifest schema_version")
-		return
-	}
-	if _, err := cas.ManifestKey(m.HostID, m.SnapshotID); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !rule.allowsHost(m.HostID) {
-		writeJSONError(w, http.StatusForbidden, "token host_prefix forbids target host_id")
+	if err := validateManifestMatch(&m, "", "", rule); err != nil {
+		writeManifestValidationError(w, err)
 		return
 	}
 
@@ -987,9 +977,9 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("decrypt manifest: %v", err))
 			return
 		}
-		var m cas.ManifestV1
-		if err := json.Unmarshal(plainBuf.Bytes(), &m); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid decrypted manifest json")
+		m, err := decodeManifestObjectJSON(plainBuf.Bytes())
+		if err != nil {
+			writeManifestValidationError(w, err)
 			return
 		}
 		if err := validateManifestMatch(&m, host, id, rule); err != nil {
@@ -1016,10 +1006,10 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 		return
 	}
 
-	// Mode 2 (plain or at-rest encrypted): ALWAYS require valid ManifestV1 JSON.
-	var m cas.ManifestV1
-	if err := json.Unmarshal(raw, &m); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid manifest json")
+	// Mode 2 (plain or at-rest encrypted): ALWAYS require valid ManifestV1 JSON object.
+	m, err := decodeManifestObjectJSON(raw)
+	if err != nil {
+		writeManifestValidationError(w, err)
 		return
 	}
 	if err := validateManifestMatch(&m, host, id, rule); err != nil {
@@ -1034,16 +1024,9 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request, rule 
 		writeJSONError(w, status, msg)
 		return
 	}
-	if repo.Encrypted() {
-		if err := repo.PutManifest(ctx, &m); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "store manifest")
-			return
-		}
-	} else {
-		if err := s.store.Put(ctx, key, bytes.NewReader(raw), int64(len(raw))); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "store manifest")
-			return
-		}
+	if err := repo.PutManifest(ctx, &m); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "store manifest")
+		return
 	}
 	if err := s.catalog.UpsertSnapshot(&m, true); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "index manifest")
@@ -1467,20 +1450,29 @@ type manifestBadRequestErr struct{ msg string }
 
 func (e manifestBadRequestErr) Error() string { return e.msg }
 
-func validateManifestMatch(m *cas.ManifestV1, host, id string, rule *compiledTokenRule) error {
-	if m.SchemaVersion == 0 {
-		m.SchemaVersion = cas.SchemaVersion
-	} else if m.SchemaVersion != cas.SchemaVersion {
-		return manifestBadRequestErr{"unsupported manifest schema_version"}
+func decodeManifestObjectJSON(raw []byte) (cas.ManifestV1, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if !bytes.HasPrefix(trimmed, []byte("{")) {
+		return cas.ManifestV1{}, manifestBadRequestErr{"manifest must be a JSON object"}
 	}
-	if m.HostID == "" {
-		m.HostID = host
-	} else if m.HostID != host {
+	var m cas.ManifestV1
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return cas.ManifestV1{}, manifestBadRequestErr{"invalid manifest json"}
+	}
+	return m, nil
+}
+
+func validateManifestMatch(m *cas.ManifestV1, host, id string, rule *compiledTokenRule) error {
+	if m.SchemaVersion != cas.SchemaVersion {
+		return manifestBadRequestErr{fmt.Sprintf("unsupported manifest schema_version %d (want %d)", m.SchemaVersion, cas.SchemaVersion)}
+	}
+	if _, err := cas.ManifestKey(m.HostID, m.SnapshotID); err != nil {
+		return manifestBadRequestErr{err.Error()}
+	}
+	if host != "" && m.HostID != host {
 		return manifestBadRequestErr{"manifest host_id does not match URL host"}
 	}
-	if m.SnapshotID == "" {
-		m.SnapshotID = id
-	} else if m.SnapshotID != id {
+	if id != "" && m.SnapshotID != id {
 		return manifestBadRequestErr{"manifest snapshot_id does not match URL id"}
 	}
 	if !rule.allowsHost(m.HostID) {

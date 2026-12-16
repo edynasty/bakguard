@@ -1378,6 +1378,75 @@ func TestServerRound1CriticalAndImportantFixes(t *testing.T) {
 		}
 	})
 
+	t.Run("ManifestNullAndMissingSchemaRejected", func(t *testing.T) {
+		badPayloads := []struct {
+			name string
+			body string
+		}{
+			{name: "null", body: "null"},
+			{name: "empty_obj", body: "{}"},
+			{name: "missing_schema", body: `{"host_id":"host-a","snapshot_id":"bad-snap"}`},
+			{name: "zero_schema", body: `{"schema_version":0,"host_id":"host-a","snapshot_id":"bad-snap"}`},
+			{name: "missing_host", body: `{"schema_version":1,"snapshot_id":"bad-snap"}`},
+			{name: "missing_id", body: `{"schema_version":1,"host_id":"host-a"}`},
+			{name: "array", body: "[]"},
+		}
+
+		// Mode 2 plain.
+		srvPlain, err := server.New(server.Config{DataDir: t.TempDir(), Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srvPlain.Close() }()
+		tsPlain := httptest.NewServer(srvPlain.Handler())
+		defer tsPlain.Close()
+
+		for _, tc := range badPayloads {
+			resp, _ := doJSONReq(t, tsPlain.Client(), http.MethodPut, tsPlain.URL+"/api/v1/manifests/host-a/bad-snap", writeTok, []byte(tc.body), "application/json")
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("Mode 2 plain PUT /manifests (%s) status = %d, want 400", tc.name, resp.StatusCode)
+			}
+			respPost, _ := doJSONReq(t, tsPlain.Client(), http.MethodPost, tsPlain.URL+"/api/v1/snapshots", writeTok, []byte(tc.body), "application/json")
+			if respPost.StatusCode != http.StatusBadRequest {
+				t.Fatalf("Mode 2 plain POST /snapshots (%s) status = %d, want 400", tc.name, respPost.StatusCode)
+			}
+		}
+		if _, err := srvPlain.Reindex(ctx); err != nil {
+			t.Fatalf("Reindex poisoned after bad manifest payloads (Mode 2 plain): %v", err)
+		}
+
+		// Mode 1 indexed.
+		dek, _, _ := crypto.GenerateDEK()
+		keyPath := filepath.Join(t.TempDir(), "mode1.key")
+		if err := crypto.SaveKeyFile(keyPath, dek); err != nil {
+			t.Fatal(err)
+		}
+		encDir := t.TempDir()
+		st, _ := local.New("aio", "local", encDir)
+		if _, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: true, DEK: dek}); err != nil {
+			t.Fatal(err)
+		}
+		srvMode1, err := server.New(server.Config{DataDir: encDir, RepoKeyFile: keyPath, Tokens: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = srvMode1.Close() }()
+		tsMode1 := httptest.NewServer(srvMode1.Handler())
+		defer tsMode1.Close()
+
+		manKey, _ := cas.ManifestKey("host-a", "bad-snap")
+		for _, tc := range badPayloads {
+			encBad, _ := makeEncryptedBKG1(t, []byte(tc.body), dek, manKey)
+			resp, _ := doJSONReq(t, tsMode1.Client(), http.MethodPut, tsMode1.URL+"/api/v1/manifests/host-a/bad-snap", writeTok, encBad, "application/octet-stream")
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("Mode 1 indexed PUT /manifests (%s) status = %d, want 400", tc.name, resp.StatusCode)
+			}
+		}
+		if _, err := srvMode1.Reindex(ctx); err != nil {
+			t.Fatalf("Reindex poisoned after bad manifest payloads (Mode 1 indexed): %v", err)
+		}
+	})
+
 	t.Run("Mode1IndexedManifestDecompressionBomb", func(t *testing.T) {
 		encDir := t.TempDir()
 		dek, _, err := crypto.GenerateDEK()
