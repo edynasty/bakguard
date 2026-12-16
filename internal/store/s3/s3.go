@@ -80,6 +80,7 @@ func New(cfg Config) (*Store, error) {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("s3 store: endpoint %q must be an http(s) URL with host", u.Redacted())
 	}
+	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
 
@@ -438,11 +439,7 @@ func (s *Store) bucketURL(q url.Values) *url.URL {
 			u.Path = s.basePath
 		}
 	}
-	if len(q) > 0 {
-		u.RawQuery = q.Encode()
-	} else {
-		u.RawQuery = ""
-	}
+	u.RawQuery = encodeS3Query(q)
 	return &u
 }
 
@@ -455,12 +452,15 @@ func (s *Store) objectURL(key string, q url.Values) *url.URL {
 		u.Host = s.bucket + "." + s.endpoint.Host
 		u.Path = joinURLPath(s.basePath, fullKey)
 	}
-	if len(q) > 0 {
-		u.RawQuery = q.Encode()
-	} else {
-		u.RawQuery = ""
-	}
+	u.RawQuery = encodeS3Query(q)
 	return &u
+}
+
+func encodeS3Query(q url.Values) string {
+	if len(q) == 0 {
+		return ""
+	}
+	return strings.ReplaceAll(q.Encode(), "+", "%20")
 }
 
 func (s *Store) fullKey(key string) string {

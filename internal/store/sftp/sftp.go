@@ -693,7 +693,11 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) maybeReset(client *sftp.Client, err error) {
-	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, sftp.ErrSSHFxNoConnection) {
 		s.resetClientIf(client)
 		return
 	}

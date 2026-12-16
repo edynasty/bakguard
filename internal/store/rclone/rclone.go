@@ -13,11 +13,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/edynasty/bakguard/internal/store"
 )
 
-const defaultBinary = "rclone"
+const (
+	defaultBinary  = "rclone"
+	maxStderrBytes = 64 << 10
+)
 
 // CommandRunner abstracts command execution for hermetic testing of rclone calls.
 type CommandRunner interface {
@@ -51,10 +55,9 @@ func New(cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("rclone store: name is required")
 	}
 
-	remote := strings.TrimSpace(cfg.Remote)
-	remote = strings.TrimSuffix(remote, ":")
-	if remote == "" {
-		return nil, fmt.Errorf("rclone store: remote is required")
+	remote, err := validateRemote(cfg.Remote)
+	if err != nil {
+		return nil, err
 	}
 
 	prefix := strings.Trim(strings.TrimSpace(cfg.Prefix), "/")
@@ -105,7 +108,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, _ int64) error
 		return err
 	}
 
-	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"rcat", s.target(key)}, r)
+	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"rcat", "--", s.target(key)}, r)
 	if err != nil {
 		return fmt.Errorf("rclone store: put %q: %w (%s)", key, err, strings.TrimSpace(string(stderr)))
 	}
@@ -125,7 +128,7 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if _, err := s.Stat(ctx, key); err != nil {
 		return nil, err
 	}
-	rc, err := s.runner.OpenStdout(ctx, s.binary, []string{"cat", s.target(key)})
+	rc, err := s.runner.OpenStdout(ctx, s.binary, []string{"cat", "--", s.target(key)})
 	if err != nil {
 		if isRcloneNotFound(err, nil) {
 			return nil, fmt.Errorf("%w: %s", store.ErrNotFound, key)
@@ -152,7 +155,7 @@ func (s *Store) Stat(ctx context.Context, key string) (store.ObjectInfo, error) 
 		return store.ObjectInfo{}, err
 	}
 
-	stdout, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsjson", "--stat", s.target(key)}, nil)
+	stdout, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsjson", "--stat", "--", s.target(key)}, nil)
 	if err != nil {
 		if isRcloneNotFound(err, stderr) {
 			return store.ObjectInfo{}, fmt.Errorf("%w: %s", store.ErrNotFound, key)
@@ -189,7 +192,7 @@ func (s *Store) List(ctx context.Context, prefix string) ([]store.ObjectInfo, er
 
 	listRelDir := dirPrefixForList(prefix)
 	target := s.dirTarget(listRelDir)
-	stdout, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsjson", "-R", "--files-only", target}, nil)
+	stdout, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsjson", "-R", "--files-only", "--", target}, nil)
 	if err != nil {
 		if isRcloneNotFound(err, stderr) {
 			return nil, nil
@@ -241,7 +244,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 		return err
 	}
 
-	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"deletefile", s.target(key)}, nil)
+	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"deletefile", "--", s.target(key)}, nil)
 	if err != nil {
 		if isRcloneNotFound(err, stderr) {
 			return fmt.Errorf("%w: %s", store.ErrNotFound, key)
@@ -257,18 +260,35 @@ func (s *Store) Ping(ctx context.Context) error {
 		return err
 	}
 
-	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsf", "--max-depth", "1", s.dirTarget("")}, nil)
+	_, stderr, err := s.runner.Run(ctx, s.binary, []string{"lsf", "--max-depth", "1", "--", s.dirTarget("")}, nil)
 	if err == nil {
 		return nil
 	}
 	if s.prefix != "" && isRcloneNotFound(err, stderr) {
-		_, rootStderr, rootErr := s.runner.Run(ctx, s.binary, []string{"lsf", "--max-depth", "1", s.remote + ":"}, nil)
+		_, rootStderr, rootErr := s.runner.Run(ctx, s.binary, []string{"lsf", "--max-depth", "1", "--", s.remote + ":"}, nil)
 		if rootErr == nil {
 			return nil
 		}
 		return fmt.Errorf("rclone store: ping %q: %w (%s)", s.remote, rootErr, strings.TrimSpace(string(rootStderr)))
 	}
 	return fmt.Errorf("rclone store: ping %q: %w (%s)", s.remote, err, strings.TrimSpace(string(stderr)))
+}
+
+func validateRemote(raw string) (string, error) {
+	remote := strings.TrimSpace(raw)
+	remote = strings.TrimSuffix(remote, ":")
+	if remote == "" {
+		return "", fmt.Errorf("rclone store: remote is required")
+	}
+	if strings.HasPrefix(remote, "-") {
+		return "", fmt.Errorf("rclone store: invalid remote %q: must not start with '-'", raw)
+	}
+	for _, r := range remote {
+		if r == ':' || r == '/' || r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("rclone store: invalid remote %q: contains forbidden character", raw)
+		}
+	}
+	return remote, nil
 }
 
 func (s *Store) target(key string) string {
@@ -342,9 +362,10 @@ type osExecRunner struct{}
 func (osExecRunner) Run(ctx context.Context, name string, args []string, stdin io.Reader) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	stderr := &limitedBuffer{limit: maxStderrBytes}
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
 }
@@ -355,32 +376,67 @@ func (osExecRunner) OpenStdout(ctx context.Context, name string, args []string) 
 	if err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &limitedBuffer{limit: maxStderrBytes}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	return &cmdReadCloser{
 		rc:     stdout,
 		cmd:    cmd,
-		stderr: &stderr,
+		stderr: stderr,
 	}, nil
+}
+
+type limitedBuffer struct {
+	limit int
+	buf   bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 && b.buf.Len() < b.limit {
+		remain := b.limit - b.buf.Len()
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
 }
 
 type cmdReadCloser struct {
 	rc     io.ReadCloser
 	cmd    *exec.Cmd
-	stderr *bytes.Buffer
+	stderr *limitedBuffer
 
 	once     sync.Once
 	closeErr error
 }
 
 func (c *cmdReadCloser) Read(p []byte) (int, error) {
-	return c.rc.Read(p)
+	n, err := c.rc.Read(p)
+	if errors.Is(err, io.EOF) {
+		if waitErr := c.wait(); waitErr != nil {
+			return n, waitErr
+		}
+	}
+	return n, err
 }
 
 func (c *cmdReadCloser) Close() error {
+	return c.wait()
+}
+
+func (c *cmdReadCloser) wait() error {
 	c.once.Do(func() {
 		rcErr := c.rc.Close()
 		waitErr := c.cmd.Wait()

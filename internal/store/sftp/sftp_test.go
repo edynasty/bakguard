@@ -29,6 +29,8 @@ type testSFTPServer struct {
 	hostPubKey ssh.PublicKey
 	listener   net.Listener
 	wg         sync.WaitGroup
+	mu         sync.Mutex
+	conns      map[net.Conn]struct{}
 }
 
 func startTestSFTPServer(t *testing.T, rootDir string, allowedClientKey ssh.PublicKey) *testSFTPServer {
@@ -62,6 +64,7 @@ func startTestSFTPServer(t *testing.T, rootDir string, allowedClientKey ssh.Publ
 		addr:       ln.Addr().String(),
 		hostPubKey: hostSigner.PublicKey(),
 		listener:   ln,
+		conns:      make(map[net.Conn]struct{}),
 	}
 
 	srv.wg.Add(1)
@@ -72,9 +75,17 @@ func startTestSFTPServer(t *testing.T, rootDir string, allowedClientKey ssh.Publ
 			if acceptErr != nil {
 				return
 			}
+			srv.mu.Lock()
+			srv.conns[conn] = struct{}{}
+			srv.mu.Unlock()
 			srv.wg.Add(1)
 			go func(nc net.Conn) {
 				defer srv.wg.Done()
+				defer func() {
+					srv.mu.Lock()
+					delete(srv.conns, nc)
+					srv.mu.Unlock()
+				}()
 				serveSSHConn(nc, srvCfg, rootDir)
 			}(conn)
 		}
@@ -82,9 +93,18 @@ func startTestSFTPServer(t *testing.T, rootDir string, allowedClientKey ssh.Publ
 
 	t.Cleanup(func() {
 		_ = ln.Close()
+		srv.dropActiveConns()
 		srv.wg.Wait()
 	})
 	return srv
+}
+
+func (s *testSFTPServer) dropActiveConns() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.conns {
+		_ = c.Close()
+	}
 }
 
 func serveSSHConn(nc net.Conn, cfg *ssh.ServerConfig, rootDir string) {
@@ -285,5 +305,26 @@ func TestSFTPStoreHostKeyMismatchAndInsecureOption(t *testing.T) {
 	}
 	if _, ok := any(insecureStore).(store.AtomicLocker); !ok {
 		t.Fatal("sftpstore.Store must implement store.AtomicLocker")
+	}
+
+	// Dropping the active SSH connection resets the cached SFTP client cleanly so
+	// subsequent calls reconnect and succeed.
+	srv.dropActiveConns()
+	var statErr error
+	for range 5 {
+		if _, statErr = insecureStore.Stat(ctx, "rel/object.txt"); statErr != nil {
+			break
+		}
+		srv.dropActiveConns()
+	}
+	if err := insecureStore.Ping(ctx); err != nil {
+		t.Fatalf("Ping() after reconnect error = %v", err)
+	}
+	info, err := insecureStore.Stat(ctx, "rel/object.txt")
+	if err != nil {
+		t.Fatalf("Stat() after reconnect error = %v", err)
+	}
+	if info.Size != 2 {
+		t.Fatalf("Stat().Size after reconnect = %d, want 2", info.Size)
 	}
 }

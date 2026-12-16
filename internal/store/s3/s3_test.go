@@ -166,6 +166,9 @@ func (m *mockS3Server) verifySigV4(r *http.Request) error {
 	if err := s3store.SignRequest(clone, m.creds, m.region, "s3", ts, payloadHash); err != nil {
 		return err
 	}
+	if strings.Contains(r.URL.RawQuery, "+") {
+		return fmt.Errorf("raw wire query %q uses '+' instead of '%%20'", r.URL.RawQuery)
+	}
 	if clone.Header.Get("Authorization") != auth {
 		return fmt.Errorf("signature mismatch: got %q, want %q", auth, clone.Header.Get("Authorization"))
 	}
@@ -453,5 +456,67 @@ func TestS3PaginationAndVirtualHostStyle(t *testing.T) {
 	}
 	if _, ok := any(vhostStore).(store.AtomicLocker); !ok {
 		t.Fatal("s3store.Store must implement store.AtomicLocker")
+	}
+}
+
+func TestS3ListSpacesQueryAndRedactedEndpoint(t *testing.T) {
+	creds := s3store.Credentials{
+		AccessKey: "ak",
+		SecretKey: "sk",
+	}
+	srv, _ := newMockS3Server(t, "space-bkt", "us-east-1", creds, 10)
+
+	// Verify spaces in Prefix and List prefix encode as %20 on the wire (never '+').
+	s, err := s3store.New(s3store.Config{
+		Name:      "space-s3",
+		Endpoint:  srv.URL,
+		Bucket:    "space-bkt",
+		Region:    "us-east-1",
+		Prefix:    "my folder",
+		AccessKey: creds.AccessKey,
+		SecretKey: creds.SecretKey,
+	})
+	if err != nil {
+		t.Fatalf("s3store.New() error = %v", err)
+	}
+	ctx := context.Background()
+	if err := s.Put(ctx, "sub folder/file 1.txt", bytes.NewReader([]byte("ok")), 2); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	objs, err := s.List(ctx, "sub folder/")
+	if err != nil {
+		t.Fatalf("List() with space prefix error = %v", err)
+	}
+	if len(objs) != 1 || objs[0].Key != "sub folder/file 1.txt" {
+		t.Fatalf("List() = %+v, want [sub folder/file 1.txt]", objs)
+	}
+
+	// Verify embedded Endpoint credentials are stripped and never leak in requests or errors.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.User != nil {
+			http.Error(w, "userinfo leaked in request", http.StatusInternalServerError)
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer errSrv.Close()
+
+	secretEndpoint := strings.Replace(errSrv.URL, "http://", "http://alice:s3-endpoint-secret@", 1)
+	redactedStore, err := s3store.New(s3store.Config{
+		Name:      "redacted-s3",
+		Endpoint:  secretEndpoint,
+		Bucket:    "bkt",
+		AccessKey: "ak",
+		SecretKey: "sk",
+	})
+	if err != nil {
+		t.Fatalf("s3store.New(secretEndpoint) error = %v", err)
+	}
+	pingErr := redactedStore.Ping(ctx)
+	if pingErr == nil {
+		t.Fatal("Ping() = nil, want HTTP 500 error")
+	}
+	if strings.Contains(pingErr.Error(), "s3-endpoint-secret") {
+		t.Fatalf("Ping() error leaked endpoint password: %v", pingErr)
 	}
 }

@@ -70,8 +70,8 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 
 	switch args[0] {
 	case "rcat":
-		if len(args) != 2 {
-			return nil, []byte("usage: rcat <dst>"), errors.New("exit status 1")
+		if len(args) != 3 || args[1] != "--" {
+			return nil, []byte("usage: rcat -- <dst>"), errors.New("exit status 1")
 		}
 		var data []byte
 		if stdin != nil {
@@ -83,7 +83,7 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		rem, p, err := f.splitTarget(args[1])
+		rem, p, err := f.splitTarget(args[2])
 		if err != nil {
 			return nil, []byte(err.Error()), errors.New("exit status 1")
 		}
@@ -100,9 +100,16 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 		isStat := false
 		recursive := false
 		filesOnly := false
+		sawEndOfOpts := false
 		var target string
 		for _, a := range args[1:] {
+			if sawEndOfOpts {
+				target = a
+				continue
+			}
 			switch a {
+			case "--":
+				sawEndOfOpts = true
 			case "--stat":
 				isStat = true
 			case "-R":
@@ -110,8 +117,11 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 			case "--files-only":
 				filesOnly = true
 			default:
-				target = a
+				return nil, []byte("missing -- before target"), errors.New("exit status 1")
 			}
+		}
+		if !sawEndOfOpts || target == "" {
+			return nil, []byte("expected -- <target>"), errors.New("exit status 1")
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -173,12 +183,12 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 		return b, nil, nil
 
 	case "deletefile":
-		if len(args) != 2 {
-			return nil, []byte("usage: deletefile <dst>"), errors.New("exit status 1")
+		if len(args) != 3 || args[1] != "--" {
+			return nil, []byte("usage: deletefile -- <dst>"), errors.New("exit status 1")
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		rem, p, err := f.splitTarget(args[1])
+		rem, p, err := f.splitTarget(args[2])
 		if err != nil {
 			return nil, []byte(err.Error()), errors.New("exit status 1")
 		}
@@ -190,7 +200,10 @@ func (f *fakeRcloneRunner) Run(ctx context.Context, _ string, args []string, std
 		return nil, nil, nil
 
 	case "lsf":
-		target := args[len(args)-1]
+		if len(args) != 5 || args[3] != "--" {
+			return nil, []byte("usage: lsf --max-depth 1 -- <dst>"), errors.New("exit status 1")
+		}
+		target := args[4]
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		rem, p, err := f.splitTarget(target)
@@ -225,12 +238,12 @@ func (f *fakeRcloneRunner) OpenStdout(ctx context.Context, _ string, args []stri
 	f.calls = append(f.calls, append([]string(nil), args...))
 	f.mu.Unlock()
 
-	if len(args) != 2 || args[0] != "cat" {
-		return nil, errors.New("expected cat <target>")
+	if len(args) != 3 || args[0] != "cat" || args[1] != "--" {
+		return nil, errors.New("expected cat -- <target>")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rem, p, err := f.splitTarget(args[1])
+	rem, p, err := f.splitTarget(args[2])
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +319,79 @@ func TestRcloneValidationAndTargetFormatting(t *testing.T) {
 	runner.mu.Lock()
 	firstCall := runner.calls[0]
 	runner.mu.Unlock()
-	if len(firstCall) != 2 || firstCall[0] != "rcat" || firstCall[1] != "mega:backups/app/repo.json" {
-		t.Fatalf("first rclone call = %v, want [rcat mega:backups/app/repo.json]", firstCall)
+	if len(firstCall) != 3 || firstCall[0] != "rcat" || firstCall[1] != "--" || firstCall[2] != "mega:backups/app/repo.json" {
+		t.Fatalf("first rclone call = %v, want [rcat -- mega:backups/app/repo.json]", firstCall)
+	}
+}
+
+func TestRcloneRemoteValidation(t *testing.T) {
+	badRemotes := []string{
+		"",
+		":",
+		"--config=/tmp/evil.conf",
+		"-v",
+		"-remote",
+		":local:/etc",
+		"remote:sub",
+		"rem/ote",
+		`rem\ote`,
+		"rem ote",
+		"rem\tote",
+		"rem\note",
+		"rem\x00ote",
+	}
+	for _, rem := range badRemotes {
+		if _, err := rclonestore.New(rclonestore.Config{
+			Name:   "bad",
+			Remote: rem,
+			Runner: newFakeRcloneRunner(),
+		}); err == nil {
+			t.Fatalf("New(Remote=%q) = nil error, want validation error", rem)
+		}
+	}
+}
+
+func TestRcloneOSExecRunnerTruncatedCatStreamFails(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable(): %v", err)
+	}
+	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
+
+	s, err := rclonestore.New(rclonestore.Config{
+		Name:   "exec-rclone",
+		Remote: "helper",
+		Binary: exe,
+	})
+	if err != nil {
+		t.Fatalf("rclonestore.New() error = %v", err)
+	}
+
+	ctx := context.Background()
+	rc, err := s.Get(ctx, "abort.txt")
+	if err != nil {
+		t.Fatalf("Get(abort.txt) error = %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+
+	got, readErr := io.ReadAll(rc)
+	if readErr == nil {
+		t.Fatalf("io.ReadAll() returned nil error (got %q), want non-nil subprocess failure", got)
+	}
+	if !strings.Contains(readErr.Error(), "stream aborted mid-transfer") {
+		t.Fatalf("io.ReadAll() error = %v, want stderr context", readErr)
+	}
+	if len(readErr.Error()) > 70*1024 {
+		t.Fatalf("error length = %d exceeds bounded stderr limit", len(readErr.Error()))
+	}
+
+	// Also verify Run bounds noisy stderr.
+	err = s.Put(ctx, "noisy-fail.txt", bytes.NewReader([]byte("x")), 1)
+	if err == nil {
+		t.Fatal("Put(noisy-fail.txt) = nil, want error")
+	}
+	if len(err.Error()) > 70*1024 {
+		t.Fatalf("Put() error length = %d exceeds bounded stderr limit", len(err.Error()))
 	}
 }
 
@@ -368,6 +452,11 @@ func runHelperProcess(args []string) int {
 		return 0
 	case "rcat":
 		_, _ = io.ReadAll(os.Stdin)
+		target := args[len(args)-1]
+		if strings.HasSuffix(target, "noisy-fail.txt") {
+			_, _ = os.Stderr.Write(bytes.Repeat([]byte("E"), 128*1024))
+			return 1
+		}
 		return 0
 	case "lsjson":
 		target := args[len(args)-1]
@@ -378,6 +467,13 @@ func runHelperProcess(args []string) int {
 		_, _ = fmt.Fprintln(os.Stdout, `{"Path":"hello.txt","Name":"hello.txt","Size":16,"ModTime":"2026-12-16T00:00:00Z","IsDir":false}`)
 		return 0
 	case "cat":
+		target := args[len(args)-1]
+		if strings.HasSuffix(target, "abort.txt") {
+			_, _ = fmt.Fprint(os.Stdout, "partial-")
+			_, _ = fmt.Fprintln(os.Stderr, "stream aborted mid-transfer")
+			_, _ = os.Stderr.Write(bytes.Repeat([]byte("X"), 128*1024))
+			return 1
+		}
 		_, _ = fmt.Fprint(os.Stdout, "streamed-payload")
 		return 0
 	default:

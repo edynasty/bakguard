@@ -358,3 +358,36 @@ func TestWebDAVBearerAuthAndHEADFallback(t *testing.T) {
 		t.Fatalf("Stat(missing) = %v, want ErrNotFound", err)
 	}
 }
+
+func TestWebDAVEndpointUserinfoRedacted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected Authorization header %q from Endpoint userinfo", r.Header.Get("Authorization"))
+		}
+		http.Error(w, "backend failure", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	secretEndpoint := strings.Replace(srv.URL, "http://", "http://alice:dav-endpoint-secret@", 1)
+	s, err := webdav.New(webdav.Config{
+		Name:     "redacted-dav",
+		Endpoint: secretEndpoint,
+		Prefix:   "repo",
+	})
+	if err != nil {
+		t.Fatalf("webdav.New() error = %v", err)
+	}
+
+	ctx := context.Background()
+	if pingErr := s.Ping(ctx); pingErr == nil {
+		t.Fatal("Ping() = nil, want error")
+	} else if strings.Contains(pingErr.Error(), "dav-endpoint-secret") {
+		t.Fatalf("Ping() leaked endpoint password: %v", pingErr)
+	}
+
+	if _, listErr := s.List(ctx, ""); listErr == nil {
+		t.Fatal("List() = nil, want error")
+	} else if strings.Contains(listErr.Error(), "dav-endpoint-secret") {
+		t.Fatalf("List() leaked endpoint password: %v", listErr)
+	}
+}

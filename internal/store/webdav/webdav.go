@@ -65,6 +65,7 @@ func New(cfg Config) (*Store, error) {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("webdav store: endpoint %q must be an http(s) URL with host", u.Redacted())
 	}
+	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
 
@@ -496,7 +497,7 @@ func (s *Store) propfind(ctx context.Context, targetURL, depth string) ([]davEnt
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusMultiStatus && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return nil, statusError("propfind", targetURL, resp)
+		return nil, statusError("propfind", redactRawURL(targetURL), resp)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -663,6 +664,14 @@ func parseDAVTime(raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognized timestamp %q", raw)
+}
+
+func redactRawURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	return u.Redacted()
 }
 
 func statusError(op, key string, resp *http.Response) error {
