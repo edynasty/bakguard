@@ -16,6 +16,7 @@ BakGuard solves this with:
 - **Local CAS Vault + FTS5 Catalog**: Deduplicates blobs by SHA-256, compresses with `zstd`, optionally encrypts with streaming `BKG1` AES-256-GCM, and indexes snapshots in `~/.local/share/bakguard/catalog.db` with full-text search.
 - **Safe Recovery**: `diff` against disk, `--dry-run` preview, overlay restore by default (preserving newer files), explicit `--mirror`, automatic pre-restore safety snapshots, and on-demand blob hydration from remotes.
 - **3-2-1 Replication**: Zero-deploy AIO storage (`sftp`, `webdav`, `s3`, `mount`), optional self-hosted `bakguard server` (Docker/systemd with Web UI & cloud offload), and mainstream cloud backends (`icloud`, `gdrive`, `gdrive-sync`, `onedrive`, `onedrive-sync`, `rclone`).
+- **Local Web Workbench (`bakguard ui`)**: Zero-dependency embedded loopback Web UI for humans to search snapshots, inspect color-coded unified diffs against disk, preview & confirm safe restores, trigger 3-2-1 remote syncs, and scan/adopt scattered `.bak` files—protected by strict loopback binding, per-session Bearer tokens, and DNS-rebinding/CSRF guards.
 - **Agent-Safe Guardrails**: Human-only remote allowlist (`remote add`/`remove`), strict sensitive-data plaintext blocking (exit code `20`), secret redaction across output/errors, and cross-agent Rules, Skill, and opt-in `PreToolUse` hook installers.
 
 ---
@@ -103,6 +104,16 @@ bakguard agent install --harness antigravity --with-hook
 bakguard agent status
 ```
 
+### 6. Open the Local Web Workbench (Optional, Humans)
+
+```bash
+# Binds 127.0.0.1:<random-port> with a one-time session token and opens your browser
+bakguard ui
+
+# Or bind a fixed loopback port without opening a browser tab
+bakguard ui --listen 127.0.0.1:8790 --no-open
+```
+
 ---
 
 ## CLI Command & Exit-Code Reference
@@ -146,6 +157,7 @@ bakguard agent status
 | `bakguard prune [--remote] [--dry-run] [--class] [--before] [--id]` | Delete expired or explicitly named snapshot manifests |
 | `bakguard gc [--remote] [--dry-run] [--grace] [--force-single-host]` | Garbage-collect unreferenced blobs past grace window |
 | `bakguard server {start,token create,export-recovery-kit}` | Run and administer the self-hosted AIO server |
+| `bakguard ui [--listen 127.0.0.1:0] [--no-open]` | Launch the loopback-only local Web Workbench (human-only; search, visual diff, dry-run/confirmed restore, sync, scan & adopt) |
 | `bakguard agent {install,status,uninstall}` | Install/inspect/remove cross-agent Rules, Skill, and opt-in hooks |
 | `bakguard hook pre-tool --harness {antigravity,claude}` | PreToolUse stdin/stdout guardrail evaluator |
 

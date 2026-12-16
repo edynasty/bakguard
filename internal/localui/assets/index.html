@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>BakGuard Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b5cad'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='ui-sans-serif,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3EBG%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">BG</span>
+        <div class="brand-copy">
+          <span class="brand-name">BakGuard</span>
+          <span id="vault-meta" class="brand-meta">Local vault</span>
+        </div>
+      </div>
+
+      <nav class="primary-nav" aria-label="Primary views">
+        <button type="button" class="nav-link" data-view="snapshots" aria-current="page">Snapshots</button>
+        <button type="button" class="nav-link" data-view="remotes">Remotes</button>
+        <button type="button" class="nav-link" data-view="scan">Scan &amp; Adopt</button>
+      </nav>
+
+      <div class="topbar-status">
+        <span id="vault-stats-inline" class="stats-inline" aria-live="polite"></span>
+        <span id="enc-badge" class="badge badge-neutral">Local</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="auth-gate" class="auth-gate" hidden>
+      <div class="panel auth-panel">
+        <h1>Connect to local BakGuard session</h1>
+        <p class="prose">
+          Paste the one-time session token printed by <code>bakguard ui</code>.
+          The token stays in this browser tab only and is never written to disk.
+        </p>
+        <form id="auth-form" class="stack">
+          <label class="field">
+            <span class="field-label">Session token</span>
+            <input
+              id="auth-token-input"
+              class="input mono"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="bkg_ui_..."
+              required
+            >
+          </label>
+          <p id="auth-error" class="notice notice-error" role="alert" hidden></p>
+          <div class="row-actions">
+            <button type="submit" class="btn btn-primary">Connect</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <div id="global-notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <!-- VIEW 1: SNAPSHOTS WORKBENCH -->
+    <section id="view-snapshots" class="view-section" aria-label="Snapshots">
+      <div class="toolbar">
+        <form id="snapshot-filter-form" class="filter-form">
+          <label class="field field-grow">
+            <span class="sr-only">Search snapshots</span>
+            <input
+              id="filter-q"
+              class="input"
+              type="search"
+              placeholder="Search path, project, reason, actor, or tag"
+            >
+          </label>
+          <label class="field">
+            <span class="sr-only">Retention class</span>
+            <select id="filter-class" class="input">
+              <option value="">All classes</option>
+              <option value="ephemeral">Ephemeral</option>
+              <option value="working">Working</option>
+              <option value="milestone">Milestone</option>
+              <option value="archive">Archive</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="sr-only">Actor</span>
+            <input id="filter-actor" class="input" type="text" placeholder="Actor (e.g. agent)">
+          </label>
+          <label class="field">
+            <span class="sr-only">Remote</span>
+            <input id="filter-remote" class="input" type="text" placeholder="Remote">
+          </label>
+          <div class="toolbar-buttons">
+            <button type="submit" class="btn btn-primary">Search</button>
+            <button id="filter-reset-btn" type="button" class="btn btn-ghost">Reset</button>
+            <button id="snapshots-refresh-btn" type="button" class="btn btn-ghost">Refresh</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="workbench-split">
+        <div class="panel list-pane">
+          <div class="pane-header">
+            <h2 id="snapshots-table-heading">Snapshots</h2>
+            <span id="snapshots-count" class="muted">0 items</span>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="snapshots-table-heading" class="table-wrapper">
+            <table id="snapshots-table" class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Source &amp; reason</th>
+                  <th scope="col">Created</th>
+                  <th scope="col">Class</th>
+                  <th scope="col">Actor</th>
+                  <th scope="col">Size</th>
+                </tr>
+              </thead>
+              <tbody id="snapshots-tbody"></tbody>
+            </table>
+          </div>
+          <div id="snapshots-empty" class="empty-state" hidden>
+            <p class="empty-title">No matching snapshots</p>
+            <p class="prose">Capture a file with <code>bakguard save &lt;path&gt;</code> or clear the active filters.</p>
+          </div>
+        </div>
+
+        <aside class="panel inspector-pane" aria-label="Snapshot inspector">
+          <div id="inspector-empty" class="empty-state">
+            <p class="empty-title">Select a snapshot</p>
+            <p class="prose">Choose any row on the left to inspect metadata, compare against disk, or preview a safe restore.</p>
+          </div>
+
+          <div id="inspector-content" class="inspector-content" hidden>
+            <div class="inspector-header">
+              <div class="inspector-title-wrap">
+                <h2 id="insp-title" class="inspector-title"></h2>
+                <p id="insp-path" class="mono muted path-line"></p>
+                <div id="insp-badges" class="badge-row"></div>
+              </div>
+              <div class="inspector-actions">
+                <button id="open-restore-btn" type="button" class="btn btn-primary">Preview restore</button>
+              </div>
+            </div>
+
+            <div class="tabs-bar" role="tablist" aria-label="Snapshot inspector sections">
+              <button type="button" role="tab" id="tab-overview" class="tab-btn" aria-selected="true" tabindex="0">Overview</button>
+              <button type="button" role="tab" id="tab-diff" class="tab-btn" aria-selected="false" tabindex="-1">Diff vs disk</button>
+              <button type="button" role="tab" id="tab-files" class="tab-btn" aria-selected="false" tabindex="-1">Files</button>
+            </div>
+
+            <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
+              <div class="tab-panel-inner">
+                <dl id="insp-meta" class="meta-grid"></dl>
+              </div>
+            </div>
+
+            <div id="panel-diff" role="tabpanel" aria-labelledby="tab-diff" class="tab-panel" hidden>
+              <div class="tab-panel-inner">
+                <div class="diff-toolbar">
+                  <span id="diff-summary" class="muted">Compare snapshot against current disk contents.</span>
+                  <button id="reload-diff-btn" type="button" class="btn btn-ghost btn-sm">Reload diff</button>
+                </div>
+                <div id="diff-container" class="diff-container"></div>
+              </div>
+            </div>
+
+            <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" class="tab-panel" hidden>
+              <div class="tab-panel-inner">
+                <div id="files-list" class="files-list"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 2: REMOTES & SYNC -->
+    <section id="view-remotes" class="view-section" aria-label="Remotes and sync" hidden>
+      <div class="section-header">
+        <div>
+          <h2>Configured remotes</h2>
+          <p class="prose">Additive 3-2-1 synchronization to pre-registered AIO servers, generic protocols, and cloud drives.</p>
+        </div>
+        <div class="row-actions">
+          <button id="sync-push-all-btn" type="button" class="btn btn-primary">Push all</button>
+          <button id="sync-pull-index-all-btn" type="button" class="btn btn-ghost">Pull indexes</button>
+          <button id="remotes-refresh-btn" type="button" class="btn btn-ghost">Refresh</button>
+        </div>
+      </div>
+
+      <div id="sync-report-banner" class="notice" role="status" aria-live="polite" hidden></div>
+
+      <div class="panel">
+        <div tabindex="0" role="region" aria-label="Configured remotes list" class="table-wrapper">
+          <table id="remotes-table" class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Remote</th>
+                <th scope="col">Type</th>
+                <th scope="col">Target</th>
+                <th scope="col">Security</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="remotes-tbody"></tbody>
+          </table>
+        </div>
+        <div id="remotes-empty" class="empty-state" hidden>
+          <p class="empty-title">No remotes registered</p>
+          <p class="prose">Add an AIO server or cloud target from the terminal with <code>bakguard remote add &lt;name&gt; --type ...</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: SCAN & ADOPT -->
+    <section id="view-scan" class="view-section" aria-label="Scan and adopt legacy backups" hidden>
+      <div class="section-header">
+        <div>
+          <h2>Scan &amp; adopt legacy backups</h2>
+          <p class="prose">Find scattered <code>*.bak*</code>, <code>*.orig</code>, and <code>*-before-YYYYMMDD*</code> files and ingest them into the CAS vault.</p>
+        </div>
+      </div>
+
+      <form id="scan-form" class="panel scan-bar">
+        <label class="field field-grow">
+          <span class="field-label">Directory to scan (read-only)</span>
+          <input id="scan-dir-input" class="input mono" type="text" placeholder="/path/to/directory" required>
+        </label>
+        <div class="scan-submit">
+          <button id="scan-run-btn" type="submit" class="btn btn-primary">Scan directory</button>
+        </div>
+      </form>
+
+      <div id="scan-results-wrap" class="panel" hidden>
+        <div class="pane-header">
+          <h3 id="scan-results-heading">Discovered legacy files</h3>
+          <span id="scan-count" class="muted">0 matches</span>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="scan-results-heading" class="table-wrapper">
+          <table id="scan-table" class="data-table">
+            <thead>
+              <tr>
+                <th scope="col"><input id="scan-select-all" type="checkbox" aria-label="Select all legacy files"></th>
+                <th scope="col">Legacy file</th>
+                <th scope="col">Inferred source</th>
+                <th scope="col">Size</th>
+                <th scope="col">Flags</th>
+              </tr>
+            </thead>
+            <tbody id="scan-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="adopt-bar" class="adopt-bar">
+          <label class="field field-grow">
+            <span class="field-label">Reason</span>
+            <input id="adopt-reason-input" class="input" type="text" placeholder="Adopt legacy backups into CAS vault">
+          </label>
+          <label class="field">
+            <span class="field-label">Retention</span>
+            <select id="adopt-class-select" class="input">
+              <option value="working" selected>Working (30d)</option>
+              <option value="milestone">Milestone (180d)</option>
+              <option value="archive">Archive</option>
+              <option value="ephemeral">Ephemeral (7d)</option>
+            </select>
+          </label>
+          <label class="checkbox-field">
+            <input id="adopt-prune-checkbox" type="checkbox">
+            <span>Delete legacy originals after SHA-256 read-back verification</span>
+          </label>
+          <div class="row-actions">
+            <button id="adopt-preview-btn" type="button" class="btn btn-primary" disabled>Preview adopt</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="scan-empty" class="panel empty-state" hidden>
+        <p class="empty-title">No legacy backup files found</p>
+        <p id="scan-empty-detail" class="prose">This directory is clean.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- NATIVE MODAL: RESTORE PREVIEW & CONFIRM -->
+  <dialog id="restore-dialog" aria-labelledby="restore-dialog-title">
+    <div class="dialog-shell">
+      <h1 id="restore-dialog-title" class="dialog-title">Restore snapshot</h1>
+      <p id="restore-dialog-subtitle" class="mono muted path-line"></p>
+
+      <div class="dialog-body stack">
+        <label class="field">
+          <span class="field-label">Destination path (leave empty to restore to original location)</span>
+          <input id="restore-to-input" class="input mono" type="text" placeholder="Original source path">
+        </label>
+
+        <div class="dialog-checks">
+          <label class="checkbox-field">
+            <input id="restore-safety-checkbox" type="checkbox" checked>
+            <span>Create automatic pre-restore safety snapshot before overwriting</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="restore-mirror-checkbox" type="checkbox">
+            <span>Mirror directory (delete extra files not present in snapshot; .git is preserved)</span>
+          </label>
+        </div>
+
+        <div id="restore-preview-box" class="preview-box" hidden></div>
+        <p id="restore-error" class="notice notice-error" role="alert" hidden></p>
+      </div>
+
+      <div class="dialog-footer">
+        <button id="restore-preview-btn" type="button" class="btn btn-ghost">Run preview</button>
+        <div class="dialog-footer-right">
+          <button id="restore-cancel-btn" type="button" class="btn btn-ghost" autofocus>Cancel</button>
+          <button id="restore-confirm-btn" type="button" class="btn btn-primary" disabled>Restore files</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- NATIVE MODAL: ADOPT PREVIEW & CONFIRM -->
+  <dialog id="adopt-dialog" aria-labelledby="adopt-dialog-title">
+    <div class="dialog-shell">
+      <h1 id="adopt-dialog-title" class="dialog-title">Adopt legacy backups</h1>
+      <div class="dialog-body stack">
+        <div id="adopt-preview-box" class="preview-box"></div>
+        <p id="adopt-prune-warning" class="notice notice-warn" hidden>
+          Original legacy files will be removed after each stored blob is read back and SHA-256 verified.
+        </p>
+        <p id="adopt-error" class="notice notice-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <span></span>
+        <div class="dialog-footer-right">
+          <button id="adopt-cancel-btn" type="button" class="btn btn-ghost" autofocus>Cancel</button>
+          <button id="adopt-confirm-btn" type="button" class="btn btn-primary">Adopt files</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
