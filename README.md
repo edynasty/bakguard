@@ -16,6 +16,7 @@ BakGuard solves this with:
 - **Local CAS Vault + FTS5 Catalog**: Deduplicates blobs by SHA-256, compresses with `zstd`, optionally encrypts with streaming `BKG1` AES-256-GCM, and indexes snapshots in `~/.local/share/bakguard/catalog.db` with full-text search.
 - **Safe Recovery**: `diff` against disk, `--dry-run` preview, overlay restore by default (preserving newer files), explicit `--mirror`, automatic pre-restore safety snapshots, and on-demand blob hydration from remotes.
 - **3-2-1 Replication**: Zero-deploy AIO storage (`sftp`, `webdav`, `s3`, `mount`), optional self-hosted `bakguard server` (Docker/systemd with Web UI & cloud offload), and mainstream cloud backends (`icloud`, `gdrive`, `gdrive-sync`, `onedrive`, `onedrive-sync`, `rclone`).
+- **Native macOS Desktop App (`BakGuard.app`)**: Apple HIG macOS app (`desktop/`, Wails v2 + React/TypeScript) with frosted translucent sidebar, full `zh-CN`/`en` localization, Light/Dark/System themes, visual **Connectors Hub** (12 storage backends with live connection testing, `0600` secret storage, OAuth2 login, and one-click Push/Pull sync), live Policy Gate **New Backup** sheet (`⌘N`), Master-Detail Snapshots + Diff + Safe Restore, Legacy Scan & Adopt, and macOS System Settings.
 - **Local Web Workbench (`bakguard ui`)**: Zero-dependency embedded loopback Web UI for humans to search snapshots, inspect color-coded unified diffs against disk, preview & confirm safe restores, trigger 3-2-1 remote syncs, and scan/adopt scattered `.bak` files—protected by strict loopback binding, per-session Bearer tokens, and DNS-rebinding/CSRF guards.
 - **Agent-Safe Guardrails**: Human-only remote allowlist (`remote add`/`remove`), strict sensitive-data plaintext blocking (exit code `20`), secret redaction across output/errors, and cross-agent Rules, Skill, and opt-in `PreToolUse` hook installers.
 
@@ -104,7 +105,18 @@ bakguard agent install --harness antigravity --with-hook
 bakguard agent status
 ```
 
-### 6. Open the Local Web Workbench (Optional, Humans)
+### 6. Native macOS Desktop App (`BakGuard.app`)
+
+```bash
+# Build native BakGuard.app (requires Wails v2 + Node.js)
+make app
+
+# Build and install to ~/Applications/BakGuard.app
+make app-install
+open ~/Applications/BakGuard.app
+```
+
+### 7. Open the Local Web Workbench (Optional, Humans)
 
 ```bash
 # Binds 127.0.0.1:<random-port> with a one-time session token and opens your browser

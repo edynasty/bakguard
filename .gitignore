@@ -23,6 +23,14 @@ coverage.out
 *.swp
 *.swo
 
+# Desktop app (Wails + Vite)
+desktop/frontend/node_modules/
+desktop/frontend/dist/*
+!desktop/frontend/dist/.gitkeep
+desktop/frontend/wailsjs/
+desktop/frontend/package.json.md5
+desktop/build/bin/
+
 # Worktrees & agent scratch
 .worktrees/
 .superpowers/

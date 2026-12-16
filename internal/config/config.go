@@ -57,6 +57,7 @@ type RemoteConfig struct {
 	TokenFile          string            `yaml:"token_file,omitempty"`
 	Username           string            `yaml:"username,omitempty"`
 	PasswordEnv        string            `yaml:"password_env,omitempty"`
+	PasswordFile       string            `yaml:"password_file,omitempty"`
 	AccountType        string            `yaml:"account_type,omitempty"`
 	TenantID           string            `yaml:"tenant_id,omitempty"`
 	Scope              string            `yaml:"scope,omitempty"`

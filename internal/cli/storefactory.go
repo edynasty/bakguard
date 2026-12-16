@@ -152,6 +152,13 @@ func init() {
 	})
 	RegisterStoreBuilder("webdav", func(_ context.Context, r config.RemoteConfig, _ config.Paths) (store.Store, error) {
 		password := envOrEmpty(r.PasswordEnv)
+		if password == "" && strings.TrimSpace(r.PasswordFile) != "" {
+			raw, err := os.ReadFile(expandTilde(r.PasswordFile))
+			if err != nil {
+				return nil, fmt.Errorf("webdav store: read password_file %q: %w", r.PasswordFile, err)
+			}
+			password = strings.TrimSpace(string(raw))
+		}
 		token := envOrEmpty(r.TokenEnv)
 		if token == "" && strings.TrimSpace(r.TokenFile) != "" {
 			raw, err := os.ReadFile(expandTilde(r.TokenFile))
@@ -178,6 +185,13 @@ func init() {
 			accessKey = strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID"))
 		}
 		secretKey := envOrEmpty(r.PasswordEnv)
+		if secretKey == "" && strings.TrimSpace(r.PasswordFile) != "" {
+			raw, err := os.ReadFile(expandTilde(r.PasswordFile))
+			if err != nil {
+				return nil, fmt.Errorf("s3 store: read password_file %q: %w", r.PasswordFile, err)
+			}
+			secretKey = strings.TrimSpace(string(raw))
+		}
 		if secretKey == "" {
 			secretKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
 		}
