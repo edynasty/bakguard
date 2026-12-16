@@ -26,6 +26,8 @@ var (
 	// ErrSyncDirGCBlocked indicates GC was refused on an eventually-consistent desktop
 	// sync directory without forceSingleHost.
 	ErrSyncDirGCBlocked = errors.New("cas: gc blocked on desktop sync repository without forceSingleHost")
+
+	errCorruptLock = errors.New("corrupt lock json")
 )
 
 // LockLease represents an acquired GC lock lease on a CAS repository.
@@ -111,8 +113,14 @@ func (r *Repo) AcquireGCLock(ctx context.Context, hostID string, ttl time.Durati
 		return nil, err
 	}
 
+	locker, isAtomic := r.store.(store.AtomicLocker)
+	skipKey := ""
+	if isAtomic {
+		skipKey = activeKey
+	}
+
 	now := time.Now().UTC()
-	if err := r.reapAndCheckExistingLocks(ctx, now); err != nil {
+	if err := r.reapAndCheckExistingLocks(ctx, now, skipKey); err != nil {
 		return nil, err
 	}
 
@@ -129,8 +137,8 @@ func (r *Repo) AcquireGCLock(ctx context.Context, hostID string, ttl time.Durati
 	}
 	payload = append(payload, '\n')
 
-	if locker, ok := r.store.(store.AtomicLocker); ok {
-		if err := r.acquireAtomic(ctx, locker, activeKey, payload, now); err != nil {
+	if isAtomic {
+		if err := r.acquireAtomic(ctx, locker, activeKey, info, payload, ttl); err != nil {
 			return nil, err
 		}
 	} else {
@@ -146,12 +154,45 @@ func (r *Repo) AcquireGCLock(ctx context.Context, hostID string, ttl time.Durati
 	}, nil
 }
 
-func (r *Repo) reapAndCheckExistingLocks(ctx context.Context, now time.Time) error {
-	items, err := r.store.List(ctx, "locks/")
+func (r *Repo) reapAndCheckExistingLocks(ctx context.Context, now time.Time, skipKey string) error {
+	var (
+		items []store.ObjectInfo
+		err   error
+	)
+	for attempt := 0; attempt < 5; attempt++ {
+		items, err = r.store.List(ctx, "locks/")
+		if err == nil {
+			break
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("acquire gc lock: list locks: %w", err)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("acquire gc lock: list locks: %w", err)
 	}
 	for _, item := range items {
+		if item.Key == skipKey {
+			continue
+		}
+		if strings.HasPrefix(item.Key, "locks/reap-") && strings.HasSuffix(item.Key, ".json") {
+			existing, err := readLockObjectRetry(ctx, r.store, item.Key)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) || errors.Is(err, errCorruptLock) {
+					continue
+				}
+				return classifyInspectError(ctx, item.Key, err)
+			}
+			if now.After(existing.ExpiresAt) {
+				if delErr := r.store.Delete(ctx, item.Key); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+					return fmt.Errorf("acquire gc lock: delete stale reaper %s: %w", item.Key, delErr)
+				}
+			}
+			continue
+		}
 		if !strings.HasPrefix(item.Key, "locks/gc-") || !strings.HasSuffix(item.Key, ".json") {
 			continue
 		}
@@ -160,7 +201,7 @@ func (r *Repo) reapAndCheckExistingLocks(ctx context.Context, now time.Time) err
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
-			return fmt.Errorf("%w: inspect %s: %v", ErrGCLocked, item.Key, err)
+			return classifyInspectError(ctx, item.Key, err)
 		}
 		if now.After(existing.ExpiresAt) {
 			if delErr := r.store.Delete(ctx, item.Key); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
@@ -173,11 +214,21 @@ func (r *Repo) reapAndCheckExistingLocks(ctx context.Context, now time.Time) err
 	return nil
 }
 
-func (r *Repo) acquireAtomic(ctx context.Context, locker store.AtomicLocker, activeKey string, payload []byte, now time.Time) error {
+func (r *Repo) acquireAtomic(ctx context.Context, locker store.AtomicLocker, activeKey string, info LockInfo, payload []byte, ttl time.Duration) error {
+	var claimedReapKey string
+	defer func() {
+		if claimedReapKey != "" && ctx.Err() == nil {
+			_ = r.store.Delete(ctx, claimedReapKey)
+		}
+	}()
+
 	for attempt := 0; attempt < 2; attempt++ {
 		err := locker.PutIfAbsent(ctx, activeKey, bytes.NewReader(payload), int64(len(payload)))
 		if err == nil {
-			return nil
+			return r.verifyLockOwnership(ctx, activeKey, info.LockID)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		if !errors.Is(err, store.ErrAlreadyExists) {
 			return fmt.Errorf("acquire gc lock: %w", err)
@@ -188,22 +239,99 @@ func (r *Repo) acquireAtomic(ctx context.Context, locker store.AtomicLocker, act
 			if errors.Is(readErr, store.ErrNotFound) && attempt == 0 {
 				continue
 			}
-			return fmt.Errorf("%w: %v", ErrGCLocked, readErr)
+			return classifyInspectError(ctx, activeKey, readErr)
 		}
-		if now.After(existing.ExpiresAt) && attempt == 0 {
-			if delErr := r.store.Delete(ctx, activeKey); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
-				return fmt.Errorf("acquire gc lock: delete expired lock: %w", delErr)
+
+		now := time.Now().UTC()
+		if !now.After(existing.ExpiresAt) || attempt > 0 {
+			return fmt.Errorf("%w: held by host %q (lock_id=%s, expires_at=%s)", ErrGCLocked, existing.HostID, existing.LockID, existing.ExpiresAt.Format(time.RFC3339))
+		}
+
+		reapKey, err := claimExpiredLockReaper(ctx, locker, existing.LockID, info, now, ttl)
+		if err != nil {
+			return err
+		}
+		claimedReapKey = reapKey
+
+		// Re-check expiry and lock identity right before unconditional Delete.
+		recheck, recheckErr := readLockObjectRetry(ctx, r.store, activeKey)
+		if recheckErr != nil {
+			if errors.Is(recheckErr, store.ErrNotFound) {
+				continue
 			}
-			continue
+			return classifyInspectError(ctx, activeKey, recheckErr)
 		}
-		return fmt.Errorf("%w: held by host %q (lock_id=%s, expires_at=%s)", ErrGCLocked, existing.HostID, existing.LockID, existing.ExpiresAt.Format(time.RFC3339))
+		if recheck.LockID != existing.LockID || !time.Now().UTC().After(recheck.ExpiresAt) {
+			return fmt.Errorf("%w: held by host %q (lock_id=%s, expires_at=%s)", ErrGCLocked, recheck.HostID, recheck.LockID, recheck.ExpiresAt.Format(time.RFC3339))
+		}
+		if delErr := r.store.Delete(ctx, activeKey); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			return fmt.Errorf("acquire gc lock: delete expired lock: %w", delErr)
+		}
 	}
 	return ErrGCLocked
 }
 
+func (r *Repo) verifyLockOwnership(ctx context.Context, activeKey, lockID string) error {
+	stored, err := readLockObjectRetry(ctx, r.store, activeKey)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: lock %s disappeared after acquisition", ErrGCLocked, activeKey)
+		}
+		return classifyInspectError(ctx, activeKey, err)
+	}
+	if stored.LockID != lockID {
+		return fmt.Errorf("%w: superseded by host %q (lock_id=%s)", ErrGCLocked, stored.HostID, stored.LockID)
+	}
+	return nil
+}
+
+func claimExpiredLockReaper(ctx context.Context, locker store.AtomicLocker, expiredLockID string, holder LockInfo, now time.Time, ttl time.Duration) (string, error) {
+	if err := validateKeySegment("lock_id", expiredLockID); err != nil {
+		return "", fmt.Errorf("%w: invalid expired lock_id", ErrGCLocked)
+	}
+	reapKey := fmt.Sprintf("locks/reap-%s.json", expiredLockID)
+	if err := store.ValidateKey(reapKey); err != nil {
+		return "", fmt.Errorf("%w: invalid reaper key", ErrGCLocked)
+	}
+	reapInfo := LockInfo{
+		LockID:    holder.LockID,
+		HostID:    holder.HostID,
+		PID:       holder.PID,
+		CreatedAt: now,
+		ExpiresAt: now.Add(ttl),
+	}
+	reapPayload, err := json.Marshal(reapInfo)
+	if err != nil {
+		return "", fmt.Errorf("acquire gc lock: marshal reaper: %w", err)
+	}
+	if err := locker.PutIfAbsent(ctx, reapKey, bytes.NewReader(reapPayload), int64(len(reapPayload))); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return "", fmt.Errorf("%w: another host is reaping expired lock %s", ErrGCLocked, expiredLockID)
+		}
+		return "", fmt.Errorf("acquire gc lock: claim reaper %s: %w", reapKey, err)
+	}
+	return reapKey, nil
+}
+
+func classifyInspectError(ctx context.Context, key string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, errCorruptLock) {
+		return fmt.Errorf("%w: inspect %s: %v", ErrGCLocked, key, err)
+	}
+	return fmt.Errorf("acquire gc lock: inspect %s: %w", key, err)
+}
+
 func readLockObjectRetry(ctx context.Context, s store.Store, key string) (LockInfo, error) {
 	info, err := readLockObject(ctx, s, key)
-	if err == nil || errors.Is(err, store.ErrNotFound) || ctx.Err() != nil {
+	if err == nil || errors.Is(err, store.ErrNotFound) || !errors.Is(err, errCorruptLock) || ctx.Err() != nil {
 		return info, err
 	}
 	// A concurrent PutIfAbsent winner may have created the file before completing its write.
@@ -218,6 +346,9 @@ func readLockObjectRetry(ctx context.Context, s store.Store, key string) (LockIn
 }
 
 func readLockObject(ctx context.Context, s store.Store, key string) (LockInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return LockInfo{}, err
+	}
 	rc, err := s.Get(ctx, key)
 	if err != nil {
 		return LockInfo{}, err
@@ -226,11 +357,14 @@ func readLockObject(ctx context.Context, s store.Store, key string) (LockInfo, e
 
 	data, err := io.ReadAll(rc)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return LockInfo{}, ctxErr
+		}
 		return LockInfo{}, fmt.Errorf("read %s: %w", key, err)
 	}
 	var info LockInfo
 	if err := json.Unmarshal(data, &info); err != nil {
-		return LockInfo{}, fmt.Errorf("parse %s: %w", key, err)
+		return LockInfo{}, fmt.Errorf("parse %s: %w (%v)", key, errCorruptLock, err)
 	}
 	return info, nil
 }

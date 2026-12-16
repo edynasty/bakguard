@@ -22,6 +22,38 @@ import (
 	"github.com/edynasty/bakguard/internal/store/onedrive"
 )
 
+type faultLockStore struct {
+	*local.Store
+	mu              sync.Mutex
+	onGet           func(ctx context.Context, key string) error
+	onAfterPutIfAbs func(ctx context.Context, key string)
+}
+
+func (f *faultLockStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	hook := f.onGet
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, key); err != nil {
+			return nil, err
+		}
+	}
+	return f.Store.Get(ctx, key)
+}
+
+func (f *faultLockStore) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) error {
+	err := f.Store.PutIfAbsent(ctx, key, r, size)
+	if err == nil {
+		f.mu.Lock()
+		hook := f.onAfterPutIfAbs
+		f.mu.Unlock()
+		if hook != nil {
+			hook(ctx, key)
+		}
+	}
+	return err
+}
+
 type nonSeekerReader struct {
 	r io.Reader
 }
@@ -493,4 +525,175 @@ func TestCASGCLockAndSyncDirGuard(t *testing.T) {
 			t.Fatalf("%s Release: %v", syncStore.Type(), err)
 		}
 	}
+}
+
+func TestCASGCLockContextAndTransportErrors(t *testing.T) {
+	ctx := context.Background()
+	base, err := local.New("gc-fault", "local", t.TempDir())
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	fs := &faultLockStore{Store: base}
+	repo, err := cas.InitRepo(ctx, fs, cas.InitOptions{})
+	if err != nil {
+		t.Fatalf("InitRepo: %v", err)
+	}
+
+	// Hold an active lock so contenders enter acquireAtomic -> readLockObjectRetry on locks/gc-active.json.
+	lease, err := repo.AcquireGCLock(ctx, "holder", 10*time.Second, false)
+	if err != nil {
+		t.Fatalf("AcquireGCLock holder: %v", err)
+	}
+	defer func() { _ = lease.Release(context.Background()) }()
+
+	// 1. Canceled context during lock inspection must propagate context.Canceled (NOT ErrGCLocked).
+	cancelCtx, cancel := context.WithCancel(ctx)
+	fs.mu.Lock()
+	fs.onGet = func(_ context.Context, key string) error {
+		if key == "locks/gc-active.json" {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}
+	fs.mu.Unlock()
+	if _, err := repo.AcquireGCLock(cancelCtx, "contender", 5*time.Second, false); !errors.Is(err, context.Canceled) || errors.Is(err, cas.ErrGCLocked) {
+		t.Fatalf("AcquireGCLock canceled err = %v, want context.Canceled and NOT ErrGCLocked", err)
+	}
+
+	// 2. Non-ErrNotFound transport failure must propagate directly (NOT ErrGCLocked).
+	errTransport := errors.New("simulated network reset")
+	fs.mu.Lock()
+	fs.onGet = func(_ context.Context, key string) error {
+		if key == "locks/gc-active.json" {
+			return errTransport
+		}
+		return nil
+	}
+	fs.mu.Unlock()
+	if _, err := repo.AcquireGCLock(ctx, "contender", 5*time.Second, false); !errors.Is(err, errTransport) || errors.Is(err, cas.ErrGCLocked) {
+		t.Fatalf("AcquireGCLock transport err = %v, want errTransport and NOT ErrGCLocked", err)
+	}
+
+	// 3. Canceled context during reapAndCheckExistingLocks on a non-active gc-*.json lock must propagate context.Canceled.
+	otherKey, _ := cas.LockKey("other-host")
+	otherPayload, _ := json.Marshal(cas.LockInfo{
+		LockID:    "01OTHERLOCK000000000000000",
+		HostID:    "other-host",
+		PID:       1,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Minute),
+	})
+	if err := base.Put(ctx, otherKey, bytes.NewReader(otherPayload), int64(len(otherPayload))); err != nil {
+		t.Fatalf("put other lock: %v", err)
+	}
+	cancelCtx2, cancel2 := context.WithCancel(ctx)
+	fs.mu.Lock()
+	fs.onGet = func(_ context.Context, key string) error {
+		if key == otherKey {
+			cancel2()
+			return context.Canceled
+		}
+		return nil
+	}
+	fs.mu.Unlock()
+	if _, err := repo.AcquireGCLock(cancelCtx2, "contender", 5*time.Second, false); !errors.Is(err, context.Canceled) || errors.Is(err, cas.ErrGCLocked) {
+		t.Fatalf("AcquireGCLock reap canceled err = %v, want context.Canceled and NOT ErrGCLocked", err)
+	}
+	fs.mu.Lock()
+	fs.onGet = nil
+	fs.mu.Unlock()
+	_ = base.Delete(ctx, otherKey)
+}
+
+func TestCASGCLockConcurrentExpiredReap(t *testing.T) {
+	ctx := context.Background()
+	base, err := local.New("gc-expired-race", "local", t.TempDir())
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	fs := &faultLockStore{Store: base}
+	repo, err := cas.InitRepo(ctx, fs, cas.InitOptions{})
+	if err != nil {
+		t.Fatalf("InitRepo: %v", err)
+	}
+
+	// 1. Two-phase barrier test: simulate concurrent expired lock reaping + verification of ownership.
+	if _, err := repo.AcquireGCLock(ctx, "stale-host", 20*time.Millisecond, false); err != nil {
+		t.Fatalf("AcquireGCLock stale: %v", err)
+	}
+	time.Sleep(35 * time.Millisecond)
+
+	const contenders = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wins := make(chan *cas.LockLease, contenders)
+	errs := make(chan error, contenders)
+	for i := range contenders {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			l, err := repo.AcquireGCLock(ctx, "reaper-race", 5*time.Second, false)
+			if err != nil {
+				errs <- err
+				return
+			}
+			wins <- l
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(wins)
+	close(errs)
+
+	if len(wins) != 1 {
+		t.Fatalf("concurrent expired AcquireGCLock winners = %d, want exactly 1", len(wins))
+	}
+	for err := range errs {
+		if !errors.Is(err, cas.ErrGCLocked) {
+			t.Fatalf("concurrent expired loser err = %v, want ErrGCLocked", err)
+		}
+	}
+	winner := <-wins
+	// Ensure the active lock object on disk actually belongs to the single winner.
+	rc, err := base.Get(ctx, winner.Key())
+	if err != nil {
+		t.Fatalf("get winning lock: %v", err)
+	}
+	var onDisk cas.LockInfo
+	if err := json.NewDecoder(rc).Decode(&onDisk); err != nil {
+		_ = rc.Close()
+		t.Fatalf("decode winning lock: %v", err)
+	}
+	_ = rc.Close()
+	if onDisk.LockID != winner.Info().LockID {
+		t.Fatalf("on-disk lock_id = %q, winner lock_id = %q", onDisk.LockID, winner.Info().LockID)
+	}
+	if err := winner.Release(ctx); err != nil {
+		t.Fatalf("release winner: %v", err)
+	}
+
+	// 2. If another writer replaces locks/gc-active.json right after PutIfAbsent succeeds,
+	// AcquireGCLock must detect the ownership mismatch on read-back and reject with ErrGCLocked.
+	hijackPayload, _ := json.Marshal(cas.LockInfo{
+		LockID:    "01HIJACKEDLOCK000000000000",
+		HostID:    "hijacker",
+		PID:       999,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Minute),
+	})
+	fs.mu.Lock()
+	fs.onAfterPutIfAbs = func(hookCtx context.Context, key string) {
+		if key == "locks/gc-active.json" {
+			_ = base.Put(hookCtx, key, bytes.NewReader(hijackPayload), int64(len(hijackPayload)))
+		}
+	}
+	fs.mu.Unlock()
+	if _, err := repo.AcquireGCLock(ctx, "victim", 5*time.Second, false); !errors.Is(err, cas.ErrGCLocked) {
+		t.Fatalf("AcquireGCLock after lock hijack err = %v, want ErrGCLocked", err)
+	}
+	fs.mu.Lock()
+	fs.onAfterPutIfAbs = nil
+	fs.mu.Unlock()
 }
