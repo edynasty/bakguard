@@ -112,6 +112,7 @@ func newRootCmdWithApp(app *appContext) *cobra.Command {
 		newScanCmd(app),
 		newAdoptCmd(app),
 		newRemoteCmd(app),
+		newAuthCmd(app),
 		newSyncCmd(app),
 		newVerifyCmd(app),
 		newPruneCmd(app),

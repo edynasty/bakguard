@@ -87,6 +87,20 @@ func init() {
 		}
 		return icloud.New(r.Name, root)
 	})
+	RegisterStoreBuilder("gdrive", func(_ context.Context, r config.RemoteConfig, paths config.Paths) (store.Store, error) {
+		return gdrive.NewAPIStore(r.Name, gdrive.APIConfig{
+			Name:           r.Name,
+			Prefix:         r.Prefix,
+			RootFolderName: strings.TrimSpace(r.Path),
+			BaseURL:        strings.TrimSpace(r.Endpoint),
+			OAuth: gdrive.OAuthConfig{
+				ClientID:     r.ClientID,
+				ClientSecret: r.ClientSecret,
+				Scope:        r.Scope,
+				TokenFile:    resolveOAuthTokenFile(r, paths),
+			},
+		})
+	})
 	RegisterStoreBuilder("gdrive-sync", func(_ context.Context, r config.RemoteConfig, _ config.Paths) (store.Store, error) {
 		root := expandTilde(strings.TrimSpace(r.Path))
 		if root == "" {
@@ -97,6 +111,21 @@ func init() {
 			}
 		}
 		return gdrive.NewSyncStore(r.Name, root)
+	})
+	RegisterStoreBuilder("onedrive", func(_ context.Context, r config.RemoteConfig, paths config.Paths) (store.Store, error) {
+		return onedrive.NewAPIStore(r.Name, onedrive.APIConfig{
+			Name:        r.Name,
+			Prefix:      r.Prefix,
+			AccountType: r.AccountType,
+			BaseURL:     strings.TrimSpace(r.Endpoint),
+			OAuth: onedrive.OAuthConfig{
+				ClientID:    r.ClientID,
+				AccountType: r.AccountType,
+				TenantID:    r.TenantID,
+				Scope:       r.Scope,
+				TokenFile:   resolveOAuthTokenFile(r, paths),
+			},
+		})
 	})
 	RegisterStoreBuilder("onedrive-sync", func(_ context.Context, r config.RemoteConfig, _ config.Paths) (store.Store, error) {
 		root := expandTilde(strings.TrimSpace(r.Path))
@@ -193,6 +222,13 @@ func expandTilde(p string) string {
 		}
 	}
 	return trimmed
+}
+
+func resolveOAuthTokenFile(r config.RemoteConfig, paths config.Paths) string {
+	if tf := expandTilde(r.TokenFile); tf != "" {
+		return tf
+	}
+	return filepath.Join(paths.CredentialsDir, r.Name+".oauth.json")
 }
 
 func initCASRepo(
