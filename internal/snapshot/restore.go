@@ -146,7 +146,17 @@ func (e *Engine) restoreDir(ctx context.Context, m *cas.ManifestV1, hasLocal boo
 		if destInfo.Mode()&os.ModeSymlink != 0 || !destInfo.IsDir() {
 			return nil, fmt.Errorf("snapshot restore: destination %q exists and is not a directory", absDest)
 		}
-		// Ensure no pre-existing symlink inside absDest can be traversed by any restored entry.
+		manifestSyms := make(map[string]string)
+		manifestNonSyms := make(map[string]struct{})
+		for _, entry := range m.Entries {
+			if entry.IsSymlink {
+				manifestSyms[entry.RelPath] = entry.SymlinkTarget
+			} else {
+				manifestNonSyms[entry.RelPath] = struct{}{}
+			}
+		}
+		// Ensure no pre-existing symlink inside absDest can be traversed by any restored entry
+		// or by any restored symlink's target chain.
 		for _, entry := range m.Entries {
 			if err := ensureNoParentSymlinks(absDest, entry.RelPath); err != nil {
 				return nil, fmt.Errorf("snapshot restore: %w", err)
@@ -154,6 +164,11 @@ func (e *Engine) restoreDir(ctx context.Context, m *cas.ManifestV1, hasLocal boo
 			entryPath := filepath.Join(absDest, filepath.FromSlash(entry.RelPath))
 			if info, err := os.Lstat(entryPath); err == nil && info.IsDir() {
 				return nil, fmt.Errorf("snapshot restore: existing directory blocks file/symlink %q", entry.RelPath)
+			}
+			if entry.IsSymlink {
+				if err := resolveSymlinkWithinRoot(m.SourceType, entry.RelPath, entry.SymlinkTarget, manifestSyms, manifestNonSyms, absDest); err != nil {
+					return nil, fmt.Errorf("snapshot restore: %w", err)
+				}
 			}
 		}
 	}
@@ -229,7 +244,6 @@ func (e *Engine) restoreDir(ctx context.Context, m *cas.ManifestV1, hasLocal boo
 			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 				return nil, fmt.Errorf("snapshot restore: delete extra %q: %w", rel, err)
 			}
-			pruneEmptyParents(absDest, filepath.Dir(p))
 		}
 	}
 	return res, nil
@@ -312,6 +326,7 @@ func validateManifestEntries(m *cas.ManifestV1) error {
 	seen := make(map[string]struct{}, len(m.Entries))
 	dirPrefixes := make(map[string]struct{})
 	filePaths := make(map[string]struct{})
+	manifestSyms := make(map[string]string)
 
 	for _, entry := range m.Entries {
 		if err := validateManifestRelPath(entry.RelPath); err != nil {
@@ -335,13 +350,23 @@ func validateManifestEntries(m *cas.ManifestV1) error {
 		}
 
 		if entry.IsSymlink {
-			if err := validateSymlinkTarget(m.SourceType, entry.RelPath, entry.SymlinkTarget); err != nil {
+			if err := checkSymlinkTargetSyntax(entry.RelPath, entry.SymlinkTarget); err != nil {
 				return err
 			}
+			manifestSyms[entry.RelPath] = entry.SymlinkTarget
 		} else {
 			if !cas.IsValidSHA256Hex(entry.SHA256) {
 				return fmt.Errorf("invalid sha256 %q for entry %q", entry.SHA256, entry.RelPath)
 			}
+		}
+	}
+
+	for _, entry := range m.Entries {
+		if !entry.IsSymlink {
+			continue
+		}
+		if err := resolveSymlinkWithinRoot(m.SourceType, entry.RelPath, entry.SymlinkTarget, manifestSyms, nil, ""); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -375,7 +400,9 @@ func validateManifestRelPath(relPath string) error {
 	return nil
 }
 
-func validateSymlinkTarget(sourceType, relPath, target string) error {
+const maxSymlinkDepth = 40
+
+func checkSymlinkTargetSyntax(relPath, target string) error {
 	if target == "" {
 		return fmt.Errorf("empty symlink target for %q", relPath)
 	}
@@ -385,14 +412,105 @@ func validateSymlinkTarget(sourceType, relPath, target string) error {
 	if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") || filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return fmt.Errorf("absolute symlink target %q rejected for %q", target, relPath)
 	}
-	slashTarget := filepath.ToSlash(target)
+	return nil
+}
+
+func splitRelSegments(rel string) []string {
+	if rel == "" || rel == "." {
+		return nil
+	}
+	parts := strings.Split(rel, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" && p != "." {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// resolveSymlinkWithinRoot walks target segment-by-segment from relPath's directory,
+// expanding any symlink encountered in manifestSyms or (when diskRoot != "") on disk
+// under diskRoot, rejecting root escapes, absolute targets, and symlink cycles.
+func resolveSymlinkWithinRoot(
+	sourceType string,
+	relPath string,
+	target string,
+	manifestSyms map[string]string,
+	manifestNonSyms map[string]struct{},
+	diskRoot string,
+) error {
+	if err := checkSymlinkTargetSyntax(relPath, target); err != nil {
+		return err
+	}
+
 	linkDir := "."
 	if sourceType == "dir" {
 		linkDir = path.Dir(relPath)
 	}
-	resolved := path.Clean(path.Join(linkDir, slashTarget))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
-		return fmt.Errorf("escaping symlink target %q (resolved %q) rejected for %q", target, resolved, relPath)
+	curDir := splitRelSegments(linkDir)
+	pending := splitRelSegments(filepath.ToSlash(target))
+
+	expansions := 0
+	for len(pending) > 0 {
+		seg := pending[0]
+		pending = pending[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(curDir) == 0 {
+				return fmt.Errorf("escaping symlink target %q rejected for %q", target, relPath)
+			}
+			curDir = curDir[:len(curDir)-1]
+			continue
+		}
+
+		curDir = append(curDir, seg)
+		cand := strings.Join(curDir, "/")
+
+		if nextTarget, isManifestSym := manifestSyms[cand]; isManifestSym {
+			expansions++
+			if expansions > maxSymlinkDepth {
+				return fmt.Errorf("symlink cycle or depth exceeded resolving %q for %q", target, relPath)
+			}
+			if err := checkSymlinkTargetSyntax(cand, nextTarget); err != nil {
+				return err
+			}
+			curDir = curDir[:len(curDir)-1]
+			nextSegs := splitRelSegments(filepath.ToSlash(nextTarget))
+			pending = append(nextSegs, pending...)
+			continue
+		}
+
+		if diskRoot != "" {
+			if _, overwritten := manifestNonSyms[cand]; !overwritten {
+				diskPath := filepath.Join(diskRoot, filepath.FromSlash(cand))
+				info, err := os.Lstat(diskPath)
+				if err != nil {
+					if !os.IsNotExist(err) {
+						return err
+					}
+					continue
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					diskTarget, err := os.Readlink(diskPath)
+					if err != nil {
+						return err
+					}
+					if err := checkSymlinkTargetSyntax(cand, diskTarget); err != nil {
+						return fmt.Errorf("symlink target %q for %q traverses unsafe pre-existing symlink: %w", target, relPath, err)
+					}
+					expansions++
+					if expansions > maxSymlinkDepth {
+						return fmt.Errorf("symlink cycle or depth exceeded resolving %q for %q", target, relPath)
+					}
+					curDir = curDir[:len(curDir)-1]
+					nextSegs := splitRelSegments(filepath.ToSlash(diskTarget))
+					pending = append(nextSegs, pending...)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -423,7 +541,15 @@ func ensureNoParentSymlinks(rootDir, relPath string) error {
 }
 
 func collectMirrorDeletions(absDest string, manifestSet map[string]cas.Entry, gitManaged bool) ([]string, error) {
-	var deletions []string
+	protectedDirs := make(map[string]struct{})
+	for relPath := range manifestSet {
+		for dir := path.Dir(relPath); dir != "." && dir != ""; dir = path.Dir(dir) {
+			protectedDirs[dir] = struct{}{}
+		}
+	}
+
+	var fileDeletions []string
+	var allDirs []string
 	err := filepath.WalkDir(absDest, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -431,40 +557,53 @@ func collectMirrorDeletions(absDest string, manifestSet map[string]cas.Entry, gi
 		if p == absDest {
 			return nil
 		}
+		rel, err := filepath.Rel(absDest, p)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+
 		if d.Name() == ".git" && !gitManaged {
+			for anc := path.Dir(slashRel); anc != "." && anc != ""; anc = path.Dir(anc) {
+				protectedDirs[anc] = struct{}{}
+			}
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.IsDir() {
+			allDirs = append(allDirs, slashRel)
 			return nil
 		}
-		rel, err := filepath.Rel(absDest, p)
-		if err != nil {
-			return err
-		}
-		slashRel := filepath.ToSlash(rel)
 		if _, ok := manifestSet[slashRel]; !ok {
-			deletions = append(deletions, slashRel)
+			fileDeletions = append(fileDeletions, slashRel)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(deletions)
-	return deletions, nil
-}
 
-func pruneEmptyParents(rootDir, dir string) {
-	cleanRoot := filepath.Clean(rootDir)
-	for cur := filepath.Clean(dir); cur != cleanRoot && strings.HasPrefix(cur, cleanRoot+string(filepath.Separator)); cur = filepath.Dir(cur) {
-		if filepath.Base(cur) == ".git" {
-			break
-		}
-		if err := os.Remove(cur); err != nil {
-			break
+	var dirDeletions []string
+	for _, dirRel := range allDirs {
+		if _, kept := protectedDirs[dirRel]; !kept {
+			dirDeletions = append(dirDeletions, dirRel)
 		}
 	}
+
+	slices.Sort(fileDeletions)
+	slices.SortFunc(dirDeletions, func(a, b string) int {
+		da := strings.Count(a, "/")
+		db := strings.Count(b, "/")
+		if da != db {
+			return db - da
+		}
+		return strings.Compare(a, b)
+	})
+
+	deletions := make([]string, 0, len(fileDeletions)+len(dirDeletions))
+	deletions = append(deletions, fileDeletions...)
+	deletions = append(deletions, dirDeletions...)
+	return deletions, nil
 }

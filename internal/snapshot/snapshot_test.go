@@ -274,7 +274,16 @@ func TestDiffAndRestoreOverlayVsMirror(t *testing.T) {
 		t.Fatalf("overlay restore removed .git: %v", err)
 	}
 
-	// 2. Mirror DryRun: previews extra.txt deletion without touching disk.
+	// 2. Mirror DryRun: previews extra.txt and empty extra directories without touching disk.
+	emptyExtraDir := filepath.Join(workDir, "empty_extra")
+	emptyNestedChild := filepath.Join(workDir, "empty_parent", "empty_child")
+	emptyInsideKept := filepath.Join(workDir, "sub", "empty_inside_kept")
+	for _, d := range []string{emptyExtraDir, emptyNestedChild, emptyInsideKept} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
 	dryMirror, err := eng.Restore(ctx, snapshot.RestoreOptions{
 		SnapshotID: saved.SnapshotID,
 		DryRun:     true,
@@ -283,8 +292,10 @@ func TestDiffAndRestoreOverlayVsMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore mirror DryRun: %v", err)
 	}
-	if !slices.Contains(dryMirror.DeletedFiles, "extra.txt") {
-		t.Fatalf("mirror DryRun DeletedFiles = %v, want extra.txt", dryMirror.DeletedFiles)
+	for _, wantDel := range []string{"extra.txt", "empty_extra", "empty_parent/empty_child", "empty_parent", "sub/empty_inside_kept"} {
+		if !slices.Contains(dryMirror.DeletedFiles, wantDel) {
+			t.Fatalf("mirror DryRun DeletedFiles = %v, want %q", dryMirror.DeletedFiles, wantDel)
+		}
 	}
 	if dryMirror.SafetySnapshotID != "" {
 		t.Fatalf("DryRun created safety snapshot %q", dryMirror.SafetySnapshotID)
@@ -292,8 +303,11 @@ func TestDiffAndRestoreOverlayVsMirror(t *testing.T) {
 	if _, err := os.Stat(extraFile); err != nil {
 		t.Fatalf("DryRun actually deleted extra.txt: %v", err)
 	}
+	if _, err := os.Stat(emptyExtraDir); err != nil {
+		t.Fatalf("DryRun actually deleted empty_extra: %v", err)
+	}
 
-	// 3. Mirror actual restore: deletes extra.txt while preserving .git!
+	// 3. Mirror actual restore: deletes extra.txt and empty extra directories while preserving sub/ and .git!
 	mirrorRes, err := eng.Restore(ctx, snapshot.RestoreOptions{
 		SnapshotID:     saved.SnapshotID,
 		Mirror:         true,
@@ -302,11 +316,21 @@ func TestDiffAndRestoreOverlayVsMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore mirror: %v", err)
 	}
-	if !slices.Contains(mirrorRes.DeletedFiles, "extra.txt") {
-		t.Fatalf("mirror DeletedFiles = %v, want extra.txt", mirrorRes.DeletedFiles)
+	for _, wantDel := range []string{"extra.txt", "empty_extra", "empty_parent/empty_child", "empty_parent", "sub/empty_inside_kept"} {
+		if !slices.Contains(mirrorRes.DeletedFiles, wantDel) {
+			t.Fatalf("mirror DeletedFiles = %v, want %q", mirrorRes.DeletedFiles, wantDel)
+		}
 	}
 	if _, err := os.Stat(extraFile); !os.IsNotExist(err) {
 		t.Fatalf("mirror restore did not delete extra.txt: stat err=%v", err)
+	}
+	for _, gone := range []string{emptyExtraDir, emptyNestedChild, filepath.Join(workDir, "empty_parent"), emptyInsideKept} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("mirror restore did not delete empty extra dir %q: stat err=%v", gone, err)
+		}
+	}
+	if _, err := os.Stat(fileB); err != nil {
+		t.Fatalf("mirror restore broke kept ancestor file sub/data.bin: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(workDir, ".git")); err != nil {
 		t.Fatalf("mirror restore removed .git: %v", err)
@@ -416,6 +440,50 @@ func TestRestoreRejectsTraversalAndEscapingSymlink(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outsideDir, "pwn.txt")); !os.IsNotExist(err) {
 		t.Fatalf("pwn.txt written outside dest5 through pre-existing symlink")
+	}
+
+	// Case 6: chained manifest symlinks ("sub/hop" -> "..", "sub/esc" -> "hop/../../etc/passwd")
+	// must be rejected BEFORE any writes.
+	putMaliciousManifest("01CHAINEDSYMLINK0000000006", []cas.Entry{
+		{RelPath: "ok.txt", Mode: 0o644, ModTime: now, Size: int64(len(payload)), SHA256: shaHex},
+		{RelPath: "sub/hop", Mode: 0o777, ModTime: now, IsSymlink: true, SymlinkTarget: ".."},
+		{RelPath: "sub/esc", Mode: 0o777, ModTime: now, IsSymlink: true, SymlinkTarget: "hop/../../etc/passwd"},
+	})
+	dest6 := filepath.Join(t.TempDir(), "target6")
+	if _, err := eng.Restore(ctx, snapshot.RestoreOptions{SnapshotID: "01CHAINEDSYMLINK0000000006", To: dest6, NoSafetyBackup: true}); err == nil {
+		t.Fatal("Restore with chained escaping symlink succeeded, want error")
+	}
+	if _, err := os.Stat(dest6); !os.IsNotExist(err) {
+		t.Fatalf("dest6 was created despite chained escaping symlink")
+	}
+
+	// Case 7: manifest symlink loop must be rejected cleanly.
+	putMaliciousManifest("01SYMLINKLOOP0000000000007", []cas.Entry{
+		{RelPath: "a", Mode: 0o777, ModTime: now, IsSymlink: true, SymlinkTarget: "b"},
+		{RelPath: "b", Mode: 0o777, ModTime: now, IsSymlink: true, SymlinkTarget: "a"},
+	})
+	dest7 := filepath.Join(t.TempDir(), "target7")
+	if _, err := eng.Restore(ctx, snapshot.RestoreOptions{SnapshotID: "01SYMLINKLOOP0000000000007", To: dest7, NoSafetyBackup: true}); err == nil {
+		t.Fatal("Restore with symlink loop succeeded, want error")
+	}
+
+	// Case 8: pre-existing sibling symlink on disk inside absDest referenced by manifest symlink target.
+	dest8 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest8, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir dest8/sub: %v", err)
+	}
+	if err := os.Symlink("..", filepath.Join(dest8, "sub", "hop")); err != nil {
+		t.Fatalf("os.Symlink dest8/sub/hop: %v", err)
+	}
+	putMaliciousManifest("01SIBLINGSYMLINK0000000008", []cas.Entry{
+		{RelPath: "ok.txt", Mode: 0o644, ModTime: now, Size: int64(len(payload)), SHA256: shaHex},
+		{RelPath: "sub/esc", Mode: 0o777, ModTime: now, IsSymlink: true, SymlinkTarget: "hop/../../etc/passwd"},
+	})
+	if _, err := eng.Restore(ctx, snapshot.RestoreOptions{SnapshotID: "01SIBLINGSYMLINK0000000008", To: dest8, NoSafetyBackup: true}); err == nil {
+		t.Fatal("Restore traversing pre-existing sibling symlink succeeded, want error")
+	}
+	if _, err := os.Stat(filepath.Join(dest8, "ok.txt")); !os.IsNotExist(err) {
+		t.Fatalf("ok.txt was written despite sibling symlink escape")
 	}
 }
 
@@ -539,6 +607,31 @@ func TestScanAndAdoptPruneSourceVerified(t *testing.T) {
 	}
 	if _, err := os.Stat(badLegacy); err != nil {
 		t.Fatalf("source %q was deleted despite CAS verification failure!", badLegacy)
+	}
+
+	// Directory Adopt skips legacy-named symlinks cleanly without aborting regular legacy backups.
+	symDir := t.TempDir()
+	goodLegacy := filepath.Join(symDir, "service.conf.bak")
+	symLegacy := filepath.Join(symDir, "broken_or_valid.conf.bak")
+	writeFile(t, goodLegacy, []byte("port=8080\n"), 0o644)
+	if err := os.Symlink(goodLegacy, symLegacy); err != nil {
+		t.Fatalf("os.Symlink symLegacy: %v", err)
+	}
+	symAdoptRes, err := eng.Adopt(ctx, snapshot.AdoptOptions{
+		Path:        symDir,
+		PruneSource: true,
+	})
+	if err != nil {
+		t.Fatalf("Adopt dir containing legacy-named symlink failed: %v", err)
+	}
+	if len(symAdoptRes.Items) != 1 || symAdoptRes.Items[0].LegacyPath != goodLegacy || !symAdoptRes.Items[0].Pruned {
+		t.Fatalf("symAdoptRes Items unexpected: %+v", symAdoptRes.Items)
+	}
+	if !slices.Contains(symAdoptRes.Skipped, symLegacy) {
+		t.Fatalf("symAdoptRes Skipped = %v, want %q", symAdoptRes.Skipped, symLegacy)
+	}
+	if _, err := os.Lstat(symLegacy); err != nil {
+		t.Fatalf("skipped symlink %q was touched/removed: %v", symLegacy, err)
 	}
 }
 

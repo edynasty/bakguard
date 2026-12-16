@@ -44,8 +44,9 @@ type AdoptedItem struct {
 
 // AdoptResult summarizes all files processed by Adopt.
 type AdoptResult struct {
-	DryRun bool          `json:"dry_run"`
-	Items  []AdoptedItem `json:"items"`
+	DryRun  bool          `json:"dry_run"`
+	Items   []AdoptedItem `json:"items"`
+	Skipped []string      `json:"skipped,omitempty"`
 }
 
 // Adopt ingests legacy backup file(s) (or scans a directory for them) into the CAS
@@ -59,18 +60,18 @@ func (e *Engine) Adopt(ctx context.Context, opts AdoptOptions) (*AdoptResult, er
 		return nil, errors.New("snapshot adopt: nil repository")
 	}
 
-	targets, err := e.collectAdoptTargets(ctx, opts)
+	targets, skipped, err := e.collectAdoptTargets(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(targets) == 0 {
-		return &AdoptResult{DryRun: opts.DryRun}, nil
+		return &AdoptResult{DryRun: opts.DryRun, Skipped: skipped}, nil
 	}
 	if opts.SourcePathOverride != "" && len(targets) > 1 {
 		return nil, errors.New("snapshot adopt: SourcePathOverride cannot be used with multiple legacy files")
 	}
 
-	res := &AdoptResult{DryRun: opts.DryRun}
+	res := &AdoptResult{DryRun: opts.DryRun, Skipped: skipped}
 	for _, t := range targets {
 		inferred := t.inferredSource
 		if opts.SourcePathOverride != "" {
@@ -173,7 +174,7 @@ type adoptTarget struct {
 	inferredSource string
 }
 
-func (e *Engine) collectAdoptTargets(ctx context.Context, opts AdoptOptions) ([]adoptTarget, error) {
+func (e *Engine) collectAdoptTargets(ctx context.Context, opts AdoptOptions) ([]adoptTarget, []string, error) {
 	var inputs []string
 	if strings.TrimSpace(opts.Path) != "" {
 		inputs = append(inputs, opts.Path)
@@ -184,27 +185,36 @@ func (e *Engine) collectAdoptTargets(ctx context.Context, opts AdoptOptions) ([]
 		}
 	}
 	if len(inputs) == 0 {
-		return nil, errors.New("snapshot adopt: at least one path is required")
+		return nil, nil, errors.New("snapshot adopt: at least one path is required")
 	}
 
 	seen := make(map[string]struct{})
+	seenSkipped := make(map[string]struct{})
 	var targets []adoptTarget
+	var skipped []string
 
 	for _, in := range inputs {
 		absPath, err := filepath.Abs(in)
 		if err != nil {
-			return nil, fmt.Errorf("snapshot adopt: resolve %q: %w", in, err)
+			return nil, nil, fmt.Errorf("snapshot adopt: resolve %q: %w", in, err)
 		}
 		info, err := os.Lstat(absPath)
 		if err != nil {
-			return nil, fmt.Errorf("snapshot adopt: stat %q: %w", absPath, err)
+			return nil, nil, fmt.Errorf("snapshot adopt: stat %q: %w", absPath, err)
 		}
 		if info.IsDir() {
 			matches, err := e.Scan(ctx, absPath)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, m := range matches {
+				if m.IsSymlink {
+					if _, ok := seenSkipped[m.Path]; !ok {
+						seenSkipped[m.Path] = struct{}{}
+						skipped = append(skipped, m.Path)
+					}
+					continue
+				}
 				if _, ok := seen[m.Path]; ok {
 					continue
 				}
@@ -230,5 +240,5 @@ func (e *Engine) collectAdoptTargets(ctx context.Context, opts AdoptOptions) ([]
 			inferredSource: inferred,
 		})
 	}
-	return targets, nil
+	return targets, skipped, nil
 }
