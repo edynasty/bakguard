@@ -363,8 +363,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(assets.IndexHTML)
 }
 
+const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1455b0"/><path d="M16 6.5L8.5 9.8v5.8c0 4.9 3.2 8.7 7.5 10 4.3-1.3 7.5-5.1 7.5-10V9.8L16 6.5z" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/><path d="M12.5 15.8l2.4 2.4 4.8-4.8" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+
 func (s *Server) handleFavicon(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusNoContent)
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	_, _ = w.Write([]byte(faviconSVG))
 }
 
 func (s *Server) handleCSS(w http.ResponseWriter, _ *http.Request) {

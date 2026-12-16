@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>BakGuard Workbench</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b5cad'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='ui-sans-serif,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3EBG%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico">
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
 </head>
@@ -13,22 +13,63 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">BG</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.2 5.2 6.2v5.3c0 4.5 2.9 8.1 6.8 9.3 3.9-1.2 6.8-4.8 6.8-9.3V6.2L12 3.2Z"/>
+            <path d="m8.8 12.1 2.2 2.2 4.3-4.3"/>
+          </svg>
+        </span>
         <div class="brand-copy">
           <span class="brand-name">BakGuard</span>
-          <span id="vault-meta" class="brand-meta">Local vault</span>
+          <span id="vault-meta" class="brand-meta" data-i18n="brand.local_vault">Local vault</span>
         </div>
       </div>
 
-      <nav class="primary-nav" aria-label="Primary views">
-        <button type="button" class="nav-link" data-view="snapshots" aria-current="page">Snapshots</button>
-        <button type="button" class="nav-link" data-view="remotes">Remotes</button>
-        <button type="button" class="nav-link" data-view="scan">Scan &amp; Adopt</button>
+      <nav class="primary-nav" aria-label="Primary views" data-i18n-aria-label="nav.aria">
+        <button type="button" class="nav-link" data-view="snapshots" aria-current="page">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/>
+            <path d="m3 12 9 4.5 9-4.5"/>
+            <path d="m3 16.5 9 4.5 9-4.5"/>
+          </svg>
+          <span data-i18n="nav.snapshots">Snapshots</span>
+        </button>
+        <button type="button" class="nav-link" data-view="remotes">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7.5 18H17a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.1 8.5 4.5 4.5 0 0 0 7.5 18Z"/>
+            <path d="M9.5 13.5 12 11l2.5 2.5"/>
+            <path d="M12 11v5"/>
+          </svg>
+          <span data-i18n="nav.remotes">Remotes</span>
+        </button>
+        <button type="button" class="nav-link" data-view="scan">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.8-3.8"/>
+            <path d="M11 8v6"/>
+            <path d="M8 11h6"/>
+          </svg>
+          <span data-i18n="nav.scan">Scan &amp; Adopt</span>
+        </button>
       </nav>
 
-      <div class="topbar-status">
-        <span id="vault-stats-inline" class="stats-inline" aria-live="polite"></span>
-        <span id="enc-badge" class="badge badge-neutral">Local</span>
+      <div class="topbar-controls">
+        <span id="enc-badge" class="badge badge-neutral" data-i18n="status.local_vault">Local</span>
+
+        <div class="segmented" role="group" aria-label="Language" data-i18n-aria-label="controls.lang_aria">
+          <button type="button" class="seg-btn" data-lang="zh-CN" aria-pressed="false">中文</button>
+          <button type="button" class="seg-btn" data-lang="en" aria-pressed="true">EN</button>
+        </div>
+
+        <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Switch color theme" title="Switch color theme">
+          <svg id="theme-icon-sun" class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>
+          </svg>
+          <svg id="theme-icon-moon" class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.4 14.5A8.5 8.5 0 0 1 9.5 3.6a8.5 8.5 0 1 0 10.9 10.9Z"/>
+          </svg>
+        </button>
       </div>
     </div>
   </header>
@@ -36,14 +77,23 @@
   <main class="shell">
     <section id="auth-gate" class="auth-gate" hidden>
       <div class="panel auth-panel">
-        <h1>Connect to local BakGuard session</h1>
-        <p class="prose">
-          Paste the one-time session token printed by <code>bakguard ui</code>.
-          The token stays in this browser tab only and is never written to disk.
-        </p>
+        <div class="auth-head">
+          <span class="auth-icon" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="9.5" rx="2"/>
+              <path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>
+            </svg>
+          </span>
+          <div>
+            <h1 data-i18n="auth.title">Connect to local BakGuard session</h1>
+            <p class="prose" data-i18n="auth.desc">
+              Paste the one-time session token printed by bakguard ui. The token stays in this browser tab only and is never written to disk.
+            </p>
+          </div>
+        </div>
         <form id="auth-form" class="stack">
           <label class="field">
-            <span class="field-label">Session token</span>
+            <span class="field-label" data-i18n="auth.token_label">Session token</span>
             <input
               id="auth-token-input"
               class="input mono"
@@ -55,8 +105,8 @@
             >
           </label>
           <p id="auth-error" class="notice notice-error" role="alert" hidden></p>
-          <div class="row-actions">
-            <button type="submit" class="btn btn-primary">Connect</button>
+          <div class="row-actions row-actions-end">
+            <button type="submit" class="btn btn-primary" data-i18n="auth.connect">Connect</button>
           </div>
         </form>
       </div>
@@ -64,41 +114,78 @@
 
     <div id="global-notice" class="notice" role="status" aria-live="polite" hidden></div>
 
+    <!-- COMPACT WORKBENCH TELEMETRY STRIP -->
+    <section id="telemetry-strip" class="telemetry-strip panel" aria-label="Vault overview" data-i18n-aria-label="telemetry.aria" hidden>
+      <div class="telemetry-item">
+        <span class="telemetry-label" data-i18n="telemetry.snapshots">Snapshots</span>
+        <span id="stat-snapshots" class="telemetry-value tabular">0</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telemetry-label" data-i18n="telemetry.stored">Stored</span>
+        <span id="stat-stored" class="telemetry-value tabular">0 B</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telemetry-label" data-i18n="telemetry.dedup">Dedup saved</span>
+        <span id="stat-dedup" class="telemetry-value tabular">0%</span>
+      </div>
+      <div class="telemetry-item">
+        <span class="telemetry-label" data-i18n="telemetry.remotes">Remotes</span>
+        <span id="stat-remotes" class="telemetry-value tabular">0</span>
+      </div>
+      <div class="telemetry-item telemetry-item-path">
+        <span class="telemetry-label" data-i18n="telemetry.vault_path">Vault</span>
+        <span id="stat-vault-path" class="telemetry-path mono">-</span>
+      </div>
+    </section>
+
     <!-- VIEW 1: SNAPSHOTS WORKBENCH -->
-    <section id="view-snapshots" class="view-section" aria-label="Snapshots">
-      <div class="toolbar">
+    <section id="view-snapshots" class="view-section" aria-label="Snapshots" data-i18n-aria-label="nav.snapshots">
+      <div class="toolbar panel">
         <form id="snapshot-filter-form" class="filter-form">
           <label class="field field-grow">
-            <span class="sr-only">Search snapshots</span>
-            <input
-              id="filter-q"
-              class="input"
-              type="search"
-              placeholder="Search path, project, reason, actor, or tag"
-            >
+            <span class="sr-only" data-i18n="filter.search_label">Search snapshots</span>
+            <span class="input-icon-wrap">
+              <svg class="icon icon-sm input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m20 20-3.8-3.8"/>
+              </svg>
+              <input
+                id="filter-q"
+                class="input input-with-icon"
+                type="search"
+                placeholder="Search path, project, reason, actor, or tag ( / )"
+                data-i18n-placeholder="filter.search_placeholder"
+              >
+            </span>
           </label>
-          <label class="field">
-            <span class="sr-only">Retention class</span>
-            <select id="filter-class" class="input">
-              <option value="">All classes</option>
-              <option value="ephemeral">Ephemeral</option>
-              <option value="working">Working</option>
-              <option value="milestone">Milestone</option>
-              <option value="archive">Archive</option>
+          <label class="field field-compact">
+            <span class="sr-only" data-i18n="filter.class_label">Retention class</span>
+            <select id="filter-class" class="input" aria-label="Retention class" data-i18n-aria-label="filter.class_label">
+              <option value="" data-i18n="filter.all_classes">All classes</option>
+              <option value="ephemeral" data-i18n="class.ephemeral">Ephemeral</option>
+              <option value="working" data-i18n="class.working">Working</option>
+              <option value="milestone" data-i18n="class.milestone">Milestone</option>
+              <option value="archive" data-i18n="class.archive">Archive</option>
             </select>
           </label>
-          <label class="field">
-            <span class="sr-only">Actor</span>
-            <input id="filter-actor" class="input" type="text" placeholder="Actor (e.g. agent)">
+          <label class="field field-compact">
+            <span class="sr-only" data-i18n="filter.actor_label">Actor</span>
+            <input id="filter-actor" class="input" type="text" placeholder="Actor (e.g. agent)" data-i18n-placeholder="filter.actor_placeholder">
           </label>
-          <label class="field">
-            <span class="sr-only">Remote</span>
-            <input id="filter-remote" class="input" type="text" placeholder="Remote">
+          <label class="field field-compact">
+            <span class="sr-only" data-i18n="filter.remote_label">Remote</span>
+            <input id="filter-remote" class="input" type="text" placeholder="Remote" data-i18n-placeholder="filter.remote_placeholder">
           </label>
           <div class="toolbar-buttons">
-            <button type="submit" class="btn btn-primary">Search</button>
-            <button id="filter-reset-btn" type="button" class="btn btn-ghost">Reset</button>
-            <button id="snapshots-refresh-btn" type="button" class="btn btn-ghost">Refresh</button>
+            <button type="submit" class="btn btn-primary" data-i18n="actions.search">Search</button>
+            <button id="filter-reset-btn" type="button" class="btn btn-ghost" data-i18n="actions.reset">Reset</button>
+            <button id="snapshots-refresh-btn" type="button" class="btn btn-ghost" title="Refresh" data-i18n-title="actions.refresh">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0 1.8 5"/>
+                <path d="M20 4v7h-7"/>
+              </svg>
+              <span data-i18n="actions.refresh">Refresh</span>
+            </button>
           </div>
         </form>
       </div>
@@ -106,51 +193,75 @@
       <div class="workbench-split">
         <div class="panel list-pane">
           <div class="pane-header">
-            <h2 id="snapshots-table-heading">Snapshots</h2>
-            <span id="snapshots-count" class="muted">0 items</span>
+            <h2 id="snapshots-table-heading" data-i18n="snapshots.heading">Snapshots</h2>
+            <span id="snapshots-count" class="muted tabular">0 items</span>
           </div>
           <div tabindex="0" role="region" aria-labelledby="snapshots-table-heading" class="table-wrapper">
             <table id="snapshots-table" class="data-table">
               <thead>
                 <tr>
-                  <th scope="col">Source &amp; reason</th>
-                  <th scope="col">Created</th>
-                  <th scope="col">Class</th>
-                  <th scope="col">Actor</th>
-                  <th scope="col">Size</th>
+                  <th scope="col" data-i18n="table.source_reason">Source &amp; reason</th>
+                  <th scope="col" data-i18n="table.created">Created</th>
+                  <th scope="col" data-i18n="table.class">Class</th>
+                  <th scope="col" data-i18n="table.actor">Actor</th>
+                  <th scope="col" class="col-num" data-i18n="table.size">Size</th>
                 </tr>
               </thead>
               <tbody id="snapshots-tbody"></tbody>
             </table>
           </div>
           <div id="snapshots-empty" class="empty-state" hidden>
-            <p class="empty-title">No matching snapshots</p>
-            <p class="prose">Capture a file with <code>bakguard save &lt;path&gt;</code> or clear the active filters.</p>
+            <svg class="icon icon-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/>
+              <path d="m3 12 9 4.5 9-4.5"/>
+              <path d="m3 16.5 9 4.5 9-4.5"/>
+            </svg>
+            <p class="empty-title" data-i18n="snapshots.empty_title">No matching snapshots</p>
+            <p class="prose" data-i18n="snapshots.empty_desc">Capture a file with bakguard save &lt;path&gt; or clear the active filters.</p>
           </div>
         </div>
 
-        <aside class="panel inspector-pane" aria-label="Snapshot inspector">
+        <aside class="panel inspector-pane" aria-label="Snapshot inspector" data-i18n-aria-label="inspector.aria">
           <div id="inspector-empty" class="empty-state">
-            <p class="empty-title">Select a snapshot</p>
-            <p class="prose">Choose any row on the left to inspect metadata, compare against disk, or preview a safe restore.</p>
+            <svg class="icon icon-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="2"/>
+              <path d="M9 9h6M9 13h6M9 17h4"/>
+            </svg>
+            <p class="empty-title" data-i18n="inspector.empty_title">Select a snapshot</p>
+            <p class="prose" data-i18n="inspector.empty_desc">Choose any row on the left to inspect metadata, compare against disk, or preview a safe restore.</p>
           </div>
 
           <div id="inspector-content" class="inspector-content" hidden>
             <div class="inspector-header">
               <div class="inspector-title-wrap">
-                <h2 id="insp-title" class="inspector-title"></h2>
+                <div class="inspector-title-row">
+                  <h2 id="insp-title" class="inspector-title"></h2>
+                  <button id="copy-id-btn" type="button" class="btn btn-ghost btn-xs" title="Copy snapshot ID" data-i18n-title="actions.copy_id">
+                    <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="11" height="11" rx="2"/>
+                      <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                    </svg>
+                    <span id="copy-id-label" data-i18n="actions.copy_id">Copy ID</span>
+                  </button>
+                </div>
                 <p id="insp-path" class="mono muted path-line"></p>
                 <div id="insp-badges" class="badge-row"></div>
               </div>
               <div class="inspector-actions">
-                <button id="open-restore-btn" type="button" class="btn btn-primary">Preview restore</button>
+                <button id="open-restore-btn" type="button" class="btn btn-primary">
+                  <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                    <path d="M3 3v5h5"/>
+                  </svg>
+                  <span data-i18n="actions.preview_restore">Preview restore</span>
+                </button>
               </div>
             </div>
 
-            <div class="tabs-bar" role="tablist" aria-label="Snapshot inspector sections">
-              <button type="button" role="tab" id="tab-overview" class="tab-btn" aria-selected="true" tabindex="0">Overview</button>
-              <button type="button" role="tab" id="tab-diff" class="tab-btn" aria-selected="false" tabindex="-1">Diff vs disk</button>
-              <button type="button" role="tab" id="tab-files" class="tab-btn" aria-selected="false" tabindex="-1">Files</button>
+            <div class="tabs-bar" role="tablist" aria-label="Snapshot inspector sections" data-i18n-aria-label="inspector.tabs_aria">
+              <button type="button" role="tab" id="tab-overview" class="tab-btn" aria-selected="true" tabindex="0" data-i18n="tabs.overview">Overview</button>
+              <button type="button" role="tab" id="tab-diff" class="tab-btn" aria-selected="false" tabindex="-1" data-i18n="tabs.diff">Diff vs disk</button>
+              <button type="button" role="tab" id="tab-files" class="tab-btn" aria-selected="false" tabindex="-1" data-i18n="tabs.files">Files</button>
             </div>
 
             <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="tab-panel">
@@ -162,8 +273,8 @@
             <div id="panel-diff" role="tabpanel" aria-labelledby="tab-diff" class="tab-panel" hidden>
               <div class="tab-panel-inner">
                 <div class="diff-toolbar">
-                  <span id="diff-summary" class="muted">Compare snapshot against current disk contents.</span>
-                  <button id="reload-diff-btn" type="button" class="btn btn-ghost btn-sm">Reload diff</button>
+                  <span id="diff-summary" class="muted" data-i18n="diff.prompt">Compare snapshot against current disk contents.</span>
+                  <button id="reload-diff-btn" type="button" class="btn btn-ghost btn-sm" data-i18n="actions.reload_diff">Reload diff</button>
                 </div>
                 <div id="diff-container" class="diff-container"></div>
               </div>
@@ -180,77 +291,80 @@
     </section>
 
     <!-- VIEW 2: REMOTES & SYNC -->
-    <section id="view-remotes" class="view-section" aria-label="Remotes and sync" hidden>
+    <section id="view-remotes" class="view-section" aria-label="Remotes and sync" data-i18n-aria-label="remotes.aria" hidden>
       <div class="section-header">
         <div>
-          <h2>Configured remotes</h2>
-          <p class="prose">Additive 3-2-1 synchronization to pre-registered AIO servers, generic protocols, and cloud drives.</p>
+          <h2 data-i18n="remotes.heading">Configured remotes</h2>
+          <p class="prose" data-i18n="remotes.desc">Additive 3-2-1 synchronization to pre-registered AIO servers, generic protocols, and cloud drives.</p>
         </div>
         <div class="row-actions">
-          <button id="sync-push-all-btn" type="button" class="btn btn-primary">Push all</button>
-          <button id="sync-pull-index-all-btn" type="button" class="btn btn-ghost">Pull indexes</button>
-          <button id="remotes-refresh-btn" type="button" class="btn btn-ghost">Refresh</button>
+          <button id="sync-push-all-btn" type="button" class="btn btn-primary" data-i18n="actions.push_all">Push all</button>
+          <button id="sync-pull-index-all-btn" type="button" class="btn btn-ghost" data-i18n="actions.pull_indexes">Pull indexes</button>
+          <button id="remotes-refresh-btn" type="button" class="btn btn-ghost" data-i18n="actions.refresh">Refresh</button>
         </div>
       </div>
 
       <div id="sync-report-banner" class="notice" role="status" aria-live="polite" hidden></div>
 
       <div class="panel">
-        <div tabindex="0" role="region" aria-label="Configured remotes list" class="table-wrapper">
+        <div tabindex="0" role="region" aria-label="Configured remotes list" data-i18n-aria-label="remotes.table_aria" class="table-wrapper">
           <table id="remotes-table" class="data-table">
             <thead>
               <tr>
-                <th scope="col">Remote</th>
-                <th scope="col">Type</th>
-                <th scope="col">Target</th>
-                <th scope="col">Security</th>
-                <th scope="col">Actions</th>
+                <th scope="col" data-i18n="remotes.col_remote">Remote</th>
+                <th scope="col" data-i18n="remotes.col_type">Type</th>
+                <th scope="col" data-i18n="remotes.col_target">Target</th>
+                <th scope="col" data-i18n="remotes.col_security">Security</th>
+                <th scope="col" data-i18n="remotes.col_actions">Actions</th>
               </tr>
             </thead>
             <tbody id="remotes-tbody"></tbody>
           </table>
         </div>
         <div id="remotes-empty" class="empty-state" hidden>
-          <p class="empty-title">No remotes registered</p>
-          <p class="prose">Add an AIO server or cloud target from the terminal with <code>bakguard remote add &lt;name&gt; --type ...</code>.</p>
+          <svg class="icon icon-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7.5 18H17a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.1 8.5 4.5 4.5 0 0 0 7.5 18Z"/>
+          </svg>
+          <p class="empty-title" data-i18n="remotes.empty_title">No remotes registered</p>
+          <p class="prose" data-i18n="remotes.empty_desc">Add an AIO server or cloud target from the terminal with bakguard remote add &lt;name&gt; --type ...</p>
         </div>
       </div>
     </section>
 
     <!-- VIEW 3: SCAN & ADOPT -->
-    <section id="view-scan" class="view-section" aria-label="Scan and adopt legacy backups" hidden>
+    <section id="view-scan" class="view-section" aria-label="Scan and adopt legacy backups" data-i18n-aria-label="scan.aria" hidden>
       <div class="section-header">
         <div>
-          <h2>Scan &amp; adopt legacy backups</h2>
-          <p class="prose">Find scattered <code>*.bak*</code>, <code>*.orig</code>, and <code>*-before-YYYYMMDD*</code> files and ingest them into the CAS vault.</p>
+          <h2 data-i18n="scan.heading">Scan &amp; adopt legacy backups</h2>
+          <p class="prose" data-i18n="scan.desc">Find scattered *.bak*, *.orig, and *-before-YYYYMMDD* files and ingest them into the CAS vault.</p>
         </div>
       </div>
 
       <form id="scan-form" class="panel scan-bar">
         <label class="field field-grow">
-          <span class="field-label">Directory to scan (read-only)</span>
-          <input id="scan-dir-input" class="input mono" type="text" placeholder="/path/to/directory" required>
+          <span class="field-label" data-i18n="scan.dir_label">Directory to scan (read-only)</span>
+          <input id="scan-dir-input" class="input mono" type="text" placeholder="/path/to/directory" data-i18n-placeholder="scan.dir_placeholder" required>
         </label>
         <div class="scan-submit">
-          <button id="scan-run-btn" type="submit" class="btn btn-primary">Scan directory</button>
+          <button id="scan-run-btn" type="submit" class="btn btn-primary" data-i18n="actions.scan_dir">Scan directory</button>
         </div>
       </form>
 
       <div id="scan-results-wrap" class="panel" hidden>
         <div class="pane-header">
-          <h3 id="scan-results-heading">Discovered legacy files</h3>
-          <span id="scan-count" class="muted">0 matches</span>
+          <h3 id="scan-results-heading" data-i18n="scan.results_heading">Discovered legacy files</h3>
+          <span id="scan-count" class="muted tabular">0 matches</span>
         </div>
 
         <div tabindex="0" role="region" aria-labelledby="scan-results-heading" class="table-wrapper">
           <table id="scan-table" class="data-table">
             <thead>
               <tr>
-                <th scope="col"><input id="scan-select-all" type="checkbox" aria-label="Select all legacy files"></th>
-                <th scope="col">Legacy file</th>
-                <th scope="col">Inferred source</th>
-                <th scope="col">Size</th>
-                <th scope="col">Flags</th>
+                <th scope="col" class="col-check"><input id="scan-select-all" type="checkbox" aria-label="Select all legacy files" data-i18n-aria-label="scan.select_all"></th>
+                <th scope="col" data-i18n="scan.col_legacy">Legacy file</th>
+                <th scope="col" data-i18n="scan.col_inferred">Inferred source</th>
+                <th scope="col" class="col-num" data-i18n="table.size">Size</th>
+                <th scope="col" data-i18n="scan.col_flags">Flags</th>
               </tr>
             </thead>
             <tbody id="scan-tbody"></tbody>
@@ -259,31 +373,35 @@
 
         <div id="adopt-bar" class="adopt-bar">
           <label class="field field-grow">
-            <span class="field-label">Reason</span>
-            <input id="adopt-reason-input" class="input" type="text" placeholder="Adopt legacy backups into CAS vault">
+            <span class="field-label" data-i18n="adopt.reason_label">Reason</span>
+            <input id="adopt-reason-input" class="input" type="text" placeholder="Adopt legacy backups into CAS vault" data-i18n-placeholder="adopt.reason_placeholder">
           </label>
-          <label class="field">
-            <span class="field-label">Retention</span>
+          <label class="field field-compact">
+            <span class="field-label" data-i18n="adopt.retention_label">Retention</span>
             <select id="adopt-class-select" class="input">
-              <option value="working" selected>Working (30d)</option>
-              <option value="milestone">Milestone (180d)</option>
-              <option value="archive">Archive</option>
-              <option value="ephemeral">Ephemeral (7d)</option>
+              <option value="working" selected data-i18n="class.working_ttl">Working (30d)</option>
+              <option value="milestone" data-i18n="class.milestone_ttl">Milestone (180d)</option>
+              <option value="archive" data-i18n="class.archive">Archive</option>
+              <option value="ephemeral" data-i18n="class.ephemeral_ttl">Ephemeral (7d)</option>
             </select>
           </label>
-          <label class="checkbox-field">
+          <label class="checkbox-field adopt-prune-check">
             <input id="adopt-prune-checkbox" type="checkbox">
-            <span>Delete legacy originals after SHA-256 read-back verification</span>
+            <span data-i18n="adopt.prune_label">Delete legacy originals after SHA-256 read-back verification</span>
           </label>
           <div class="row-actions">
-            <button id="adopt-preview-btn" type="button" class="btn btn-primary" disabled>Preview adopt</button>
+            <button id="adopt-preview-btn" type="button" class="btn btn-primary" disabled data-i18n="actions.preview_adopt">Preview adopt</button>
           </div>
         </div>
       </div>
 
       <div id="scan-empty" class="panel empty-state" hidden>
-        <p class="empty-title">No legacy backup files found</p>
-        <p id="scan-empty-detail" class="prose">This directory is clean.</p>
+        <svg class="icon icon-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3.2 5.2 6.2v5.3c0 4.5 2.9 8.1 6.8 9.3 3.9-1.2 6.8-4.8 6.8-9.3V6.2L12 3.2Z"/>
+          <path d="m8.8 12.1 2.2 2.2 4.3-4.3"/>
+        </svg>
+        <p class="empty-title" data-i18n="scan.empty_title">No legacy backup files found</p>
+        <p id="scan-empty-detail" class="prose" data-i18n="scan.empty_clean">This directory is clean.</p>
       </div>
     </section>
   </main>
@@ -291,23 +409,25 @@
   <!-- NATIVE MODAL: RESTORE PREVIEW & CONFIRM -->
   <dialog id="restore-dialog" aria-labelledby="restore-dialog-title">
     <div class="dialog-shell">
-      <h1 id="restore-dialog-title" class="dialog-title">Restore snapshot</h1>
-      <p id="restore-dialog-subtitle" class="mono muted path-line"></p>
+      <div class="dialog-head">
+        <h1 id="restore-dialog-title" class="dialog-title" data-i18n="restore.title">Restore snapshot</h1>
+        <p id="restore-dialog-subtitle" class="mono muted path-line"></p>
+      </div>
 
       <div class="dialog-body stack">
         <label class="field">
-          <span class="field-label">Destination path (leave empty to restore to original location)</span>
-          <input id="restore-to-input" class="input mono" type="text" placeholder="Original source path">
+          <span class="field-label" data-i18n="restore.dest_label">Destination path (leave empty to restore to original location)</span>
+          <input id="restore-to-input" class="input mono" type="text" placeholder="Original source path" data-i18n-placeholder="restore.dest_placeholder">
         </label>
 
         <div class="dialog-checks">
           <label class="checkbox-field">
             <input id="restore-safety-checkbox" type="checkbox" checked>
-            <span>Create automatic pre-restore safety snapshot before overwriting</span>
+            <span data-i18n="restore.safety_label">Create automatic pre-restore safety snapshot before overwriting</span>
           </label>
           <label class="checkbox-field">
             <input id="restore-mirror-checkbox" type="checkbox">
-            <span>Mirror directory (delete extra files not present in snapshot; .git is preserved)</span>
+            <span data-i18n="restore.mirror_label">Mirror directory (delete extra files not present in snapshot; .git is preserved)</span>
           </label>
         </div>
 
@@ -316,10 +436,10 @@
       </div>
 
       <div class="dialog-footer">
-        <button id="restore-preview-btn" type="button" class="btn btn-ghost">Run preview</button>
+        <button id="restore-preview-btn" type="button" class="btn btn-ghost" data-i18n="actions.run_preview">Run preview</button>
         <div class="dialog-footer-right">
-          <button id="restore-cancel-btn" type="button" class="btn btn-ghost" autofocus>Cancel</button>
-          <button id="restore-confirm-btn" type="button" class="btn btn-primary" disabled>Restore files</button>
+          <button id="restore-cancel-btn" type="button" class="btn btn-ghost" autofocus data-i18n="actions.cancel">Cancel</button>
+          <button id="restore-confirm-btn" type="button" class="btn btn-primary" disabled data-i18n="actions.restore_files">Restore files</button>
         </div>
       </div>
     </div>
@@ -328,10 +448,12 @@
   <!-- NATIVE MODAL: ADOPT PREVIEW & CONFIRM -->
   <dialog id="adopt-dialog" aria-labelledby="adopt-dialog-title">
     <div class="dialog-shell">
-      <h1 id="adopt-dialog-title" class="dialog-title">Adopt legacy backups</h1>
+      <div class="dialog-head">
+        <h1 id="adopt-dialog-title" class="dialog-title" data-i18n="adopt.dialog_title">Adopt legacy backups</h1>
+      </div>
       <div class="dialog-body stack">
         <div id="adopt-preview-box" class="preview-box"></div>
-        <p id="adopt-prune-warning" class="notice notice-warn" hidden>
+        <p id="adopt-prune-warning" class="notice notice-warn" hidden data-i18n="adopt.prune_warning">
           Original legacy files will be removed after each stored blob is read back and SHA-256 verified.
         </p>
         <p id="adopt-error" class="notice notice-error" role="alert" hidden></p>
@@ -339,8 +461,8 @@
       <div class="dialog-footer">
         <span></span>
         <div class="dialog-footer-right">
-          <button id="adopt-cancel-btn" type="button" class="btn btn-ghost" autofocus>Cancel</button>
-          <button id="adopt-confirm-btn" type="button" class="btn btn-primary">Adopt files</button>
+          <button id="adopt-cancel-btn" type="button" class="btn btn-ghost" autofocus data-i18n="actions.cancel">Cancel</button>
+          <button id="adopt-confirm-btn" type="button" class="btn btn-primary" data-i18n="actions.adopt_files">Adopt files</button>
         </div>
       </div>
     </div>

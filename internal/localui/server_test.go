@@ -183,6 +183,17 @@ func TestLocalUISecurityGuardsAndAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `name="color-scheme"`) {
 		t.Fatalf("expected color-scheme meta tag in index.html")
 	}
+	if !strings.Contains(rec.Body.String(), `data-lang="zh-CN"`) || !strings.Contains(rec.Body.String(), `id="theme-toggle-btn"`) {
+		t.Fatalf("expected bilingual switcher and theme toggle in local UI index.html")
+	}
+	if strings.Contains(strings.ToLower(rec.Body.String()), "http://") || strings.Contains(strings.ToLower(rec.Body.String()), "https://") {
+		t.Fatalf("local UI index.html must not contain external http(s) URLs")
+	}
+
+	favRec := env.do(t, http.MethodGet, "/favicon.ico", nil, map[string]string{"Authorization": ""})
+	if favRec.Code != http.StatusOK || !strings.Contains(favRec.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Fatalf("GET /favicon.ico = %d (%q), want 200 image/svg+xml", favRec.Code, favRec.Header().Get("Content-Type"))
+	}
 
 	// 2. Rejects DNS-rebinding non-loopback Host header.
 	req := httptest.NewRequest(http.MethodGet, "http://evil.example/api/local/overview", nil)
@@ -400,8 +411,14 @@ func TestLocalUIAssetsContainNoInnerHTMLAndStartShutdownClean(t *testing.T) {
 	if jsRec.Code != http.StatusOK {
 		t.Fatalf("GET /assets/app.js = %d, want 200", jsRec.Code)
 	}
-	if strings.Contains(jsRec.Body.String(), "innerHTML") {
-		t.Fatalf("app.js must not use innerHTML")
+	jsText := jsRec.Body.String()
+	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"} {
+		if strings.Contains(jsText, banned) {
+			t.Fatalf("app.js must not use %q", banned)
+		}
+	}
+	if !strings.Contains(jsText, `"zh-CN"`) || !strings.Contains(jsText, "Intl.DateTimeFormat") {
+		t.Fatalf("app.js missing bilingual i18n support")
 	}
 
 	cssRec := env.do(t, http.MethodGet, "/assets/app.css", nil, map[string]string{"Authorization": ""})

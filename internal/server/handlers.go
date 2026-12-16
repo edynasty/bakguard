@@ -98,6 +98,9 @@ func (s *Server) buildHandler() http.Handler {
 		case "/", "/index.html":
 			serveUIAsset(w, r, "index.html", "text/html; charset=utf-8", true)
 			return
+		case "/favicon.ico":
+			serveFavicon(w, r)
+			return
 		case "/assets/app.css":
 			serveUIAsset(w, r, "app.css", "text/css; charset=utf-8", false)
 			return
@@ -121,6 +124,26 @@ func (s *Server) buildHandler() http.Handler {
 		}
 		apiMux.ServeHTTP(w, r.WithContext(withAuthRule(r.Context(), rule)))
 	})
+}
+
+const serverFaviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1455b0"/><path d="M16 6.5L8.5 9.8v5.8c0 4.9 3.2 8.7 7.5 10 4.3-1.3 7.5-5.1 7.5-10V9.8L16 6.5z" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/><path d="M12.5 15.8l2.4 2.4 4.8-4.8" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+
+func serveFavicon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	data := []byte(serverFaviconSVG)
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
 }
 
 func serveUIAsset(w http.ResponseWriter, r *http.Request, name, contentType string, isHTML bool) {

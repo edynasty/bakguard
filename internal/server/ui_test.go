@@ -63,6 +63,15 @@ func TestServerEmbeddedWebUIZeroCDN(t *testing.T) {
 		if strings.Contains(lowerHTML, "<script>") {
 			t.Fatalf("GET %s HTML contains inline <script> tag violating strict CSP", uiPath)
 		}
+		if !strings.Contains(html, `name="color-scheme"`) || !strings.Contains(html, `data-lang="zh-CN"`) || !strings.Contains(html, `id="theme-toggle-btn"`) {
+			t.Fatalf("GET %s HTML missing color-scheme meta, i18n language switcher, or theme toggle", uiPath)
+		}
+	}
+
+	// GET /favicon.ico returns embedded SVG icon without requiring Bearer auth.
+	respFav, rawFav := doJSONReq(t, hc, http.MethodGet, ts.URL+"/favicon.ico", "", nil, "")
+	if respFav.StatusCode != http.StatusOK || !strings.Contains(respFav.Header.Get("Content-Type"), "image/svg+xml") || !strings.Contains(string(rawFav), "<svg") {
+		t.Fatalf("GET /favicon.ico = %d (%q), want 200 image/svg+xml", respFav.StatusCode, respFav.Header.Get("Content-Type"))
 	}
 
 	// GET /assets/app.css returns 200 text/css with light/dark theme support and zero CDN URLs.
@@ -99,7 +108,7 @@ func TestServerEmbeddedWebUIZeroCDN(t *testing.T) {
 			t.Fatalf("app.js must not use %q", banned)
 		}
 	}
-	for _, required := range []string{"sessionStorage", "/api/v1/health", "/api/v1/stats", "/api/v1/snapshots"} {
+	for _, required := range []string{"sessionStorage", "/api/v1/health", "/api/v1/stats", "/api/v1/snapshots", "'zh-CN'", "Intl.DateTimeFormat"} {
 		if !strings.Contains(jsText, required) {
 			t.Fatalf("app.js missing expected %q integration", required)
 		}

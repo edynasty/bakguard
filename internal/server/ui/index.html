@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>BakGuard Vault Console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico">
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
 </head>
@@ -11,29 +13,60 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">BG</span>
-        <div>
-          <h1 class="brand-title">BakGuard</h1>
-          <p class="brand-subtitle">Self-Hosted Backup &amp; Recovery Console</p>
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.2 5.2 6.2v5.3c0 4.5 2.9 8.1 6.8 9.3 3.9-1.2 6.8-4.8 6.8-9.3V6.2L12 3.2Z"/>
+            <path d="m8.8 12.1 2.2 2.2 4.3-4.3"/>
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <span class="brand-title">BakGuard</span>
+          <p class="brand-subtitle" data-i18n="brand.subtitle">Self-Hosted Vault Console</p>
         </div>
       </div>
+
       <div class="topbar-actions">
-        <span id="health-pill" class="pill pill-neutral">Checking server...</span>
-        <button id="sign-out-btn" class="btn btn-ghost" type="button" hidden>Sign Out</button>
+        <span id="health-pill" class="pill pill-neutral" data-i18n="health.checking">Checking server...</span>
+
+        <div class="segmented" role="group" aria-label="Language" data-i18n-aria-label="controls.lang_aria">
+          <button type="button" class="seg-btn" data-lang="zh-CN" aria-pressed="false">中文</button>
+          <button type="button" class="seg-btn" data-lang="en" aria-pressed="true">EN</button>
+        </div>
+
+        <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Switch color theme" title="Switch color theme">
+          <svg id="theme-icon-sun" class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>
+          </svg>
+          <svg id="theme-icon-moon" class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.4 14.5A8.5 8.5 0 0 1 9.5 3.6a8.5 8.5 0 1 0 10.9 10.9Z"/>
+          </svg>
+        </button>
+
+        <button id="sign-out-btn" class="btn btn-ghost btn-sm" type="button" hidden data-i18n="actions.sign_out">Sign Out</button>
       </div>
     </div>
   </header>
 
   <main class="container">
     <section id="auth-section" class="auth-wrap">
-      <div class="card auth-card">
-        <h2>Sign in to BakGuard Server</h2>
-        <p class="muted">
-          Enter a Bearer token generated via <code>bakguard server token create</code>.
-          Your token is stored only in <code>sessionStorage</code> for this browser tab.
-        </p>
+      <div class="panel auth-card">
+        <div class="auth-head">
+          <span class="auth-icon" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="9.5" rx="2"/>
+              <path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>
+            </svg>
+          </span>
+          <div>
+            <h1 data-i18n="auth.title">Sign in to BakGuard Server</h1>
+            <p class="prose" data-i18n="auth.desc">
+              Enter a Bearer token generated via bakguard server token create. Your token is stored only in sessionStorage for this browser tab.
+            </p>
+          </div>
+        </div>
         <form id="login-form" class="auth-form">
-          <label class="field-label" for="token-input">Bearer Token</label>
+          <label class="field-label" for="token-input" data-i18n="auth.token_label">Bearer Token</label>
           <input
             id="token-input"
             class="input mono"
@@ -43,121 +76,151 @@
             placeholder="bkg_..."
             required
           >
-          <div class="auth-actions">
-            <button id="sign-in-btn" class="btn btn-primary" type="submit">Sign In</button>
-          </div>
           <p id="auth-error" class="alert alert-error" role="alert" hidden></p>
+          <div class="auth-actions">
+            <button id="sign-in-btn" class="btn btn-primary" type="submit" data-i18n="auth.sign_in">Sign In</button>
+          </div>
         </form>
       </div>
     </section>
 
     <section id="dashboard-section" class="dashboard" hidden>
-      <div id="opaque-banner" class="alert alert-warn" hidden>
-        Server is running in <strong>opaque-relay</strong> mode without a repository decryption key.
-        Encrypted blobs and manifests are relayed safely, while full-text search and manifest inspection are disabled.
+      <div id="opaque-banner" class="alert alert-warn" hidden data-i18n="opaque.banner">
+        Server is running in opaque-relay mode without a repository decryption key. Encrypted blobs and manifests are relayed safely, while full-text search and manifest inspection are disabled.
       </div>
 
       <div id="api-error" class="alert alert-error" role="alert" hidden></div>
 
-      <section aria-label="Storage and deduplication statistics">
-        <div id="stats-grid" class="stats-grid"></div>
-        <div id="class-pills" class="class-pills"></div>
+      <section class="panel telemetry-panel" aria-label="Storage and deduplication statistics" data-i18n-aria-label="stats.aria">
+        <div id="stats-grid" class="telemetry-strip"></div>
+        <div id="class-pills" class="class-pills" hidden></div>
       </section>
 
-      <section id="search-panel" class="card toolbar-card">
+      <section id="search-panel" class="panel toolbar-card">
         <form id="search-form" class="search-form">
           <div class="field-group field-grow">
-            <label class="field-label" for="filter-q">Search</label>
-            <input
-              id="filter-q"
-              class="input"
-              type="search"
-              placeholder="Search path, project, reason, actor, or tag..."
-            >
+            <label class="field-label" for="filter-q" data-i18n="filter.search_label">Search</label>
+            <span class="input-icon-wrap">
+              <svg class="icon icon-sm input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m20 20-3.8-3.8"/>
+              </svg>
+              <input
+                id="filter-q"
+                class="input input-with-icon"
+                type="search"
+                placeholder="Search path, project, reason, actor, or tag ( / )"
+                data-i18n-placeholder="filter.search_placeholder"
+              >
+            </span>
           </div>
           <div class="field-group">
-            <label class="field-label" for="filter-host">Host</label>
-            <input id="filter-host" class="input mono" type="text" placeholder="host_id">
+            <label class="field-label" for="filter-host" data-i18n="filter.host_label">Host</label>
+            <input id="filter-host" class="input mono" type="text" placeholder="host_id" data-i18n-placeholder="filter.host_placeholder">
           </div>
           <div class="field-group">
-            <label class="field-label" for="filter-project">Project</label>
-            <input id="filter-project" class="input" type="text" placeholder="project">
+            <label class="field-label" for="filter-project" data-i18n="filter.project_label">Project</label>
+            <input id="filter-project" class="input" type="text" placeholder="project" data-i18n-placeholder="filter.project_placeholder">
           </div>
           <div class="field-group">
-            <label class="field-label" for="filter-class">Class</label>
+            <label class="field-label" for="filter-class" data-i18n="filter.class_label">Class</label>
             <select id="filter-class" class="input">
-              <option value="">All classes</option>
-              <option value="ephemeral">ephemeral</option>
-              <option value="working">working</option>
-              <option value="milestone">milestone</option>
-              <option value="archive">archive</option>
+              <option value="" data-i18n="filter.all_classes">All classes</option>
+              <option value="ephemeral" data-i18n="class.ephemeral">Ephemeral</option>
+              <option value="working" data-i18n="class.working">Working</option>
+              <option value="milestone" data-i18n="class.milestone">Milestone</option>
+              <option value="archive" data-i18n="class.archive">Archive</option>
             </select>
           </div>
           <div class="toolbar-buttons">
-            <button class="btn btn-primary" type="submit">Search</button>
-            <button id="clear-filters-btn" class="btn btn-ghost" type="button">Reset</button>
-            <button id="refresh-btn" class="btn btn-ghost" type="button">Refresh</button>
+            <button class="btn btn-primary" type="submit" data-i18n="actions.search">Search</button>
+            <button id="clear-filters-btn" class="btn btn-ghost" type="button" data-i18n="actions.reset">Reset</button>
+            <button id="refresh-btn" class="btn btn-ghost" type="button" title="Refresh" data-i18n-title="actions.refresh">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0 1.8 5"/>
+                <path d="M20 4v7h-7"/>
+              </svg>
+              <span data-i18n="actions.refresh">Refresh</span>
+            </button>
           </div>
         </form>
       </section>
 
       <section id="workspace-grid" class="workspace-grid">
-        <div class="card list-card">
-          <div class="card-header">
-            <h2>Snapshots</h2>
-            <span id="list-status" class="muted">0 snapshots</span>
+        <div class="panel list-card">
+          <div class="pane-header">
+            <h2 id="snapshots-heading" data-i18n="snapshots.heading">Snapshots</h2>
+            <span id="list-status" class="muted tabular">0 snapshots</span>
           </div>
-          <div class="table-wrap">
+          <div tabindex="0" role="region" aria-labelledby="snapshots-heading" class="table-wrap">
             <table id="snapshots-table" class="snapshots-table">
               <thead>
                 <tr>
-                  <th>Created</th>
-                  <th>Source &amp; Reason</th>
-                  <th>Host / Project</th>
-                  <th>Class</th>
-                  <th>Size</th>
+                  <th scope="col" data-i18n="table.created">Created</th>
+                  <th scope="col" data-i18n="table.source_reason">Source &amp; Reason</th>
+                  <th scope="col" data-i18n="table.host_project">Host / Project</th>
+                  <th scope="col" data-i18n="table.class">Class</th>
+                  <th scope="col" class="col-num" data-i18n="table.size">Size</th>
                 </tr>
               </thead>
               <tbody id="snapshots-tbody"></tbody>
             </table>
           </div>
           <div id="empty-state" class="empty-state" hidden>
-            No matching snapshots found.
+            <svg class="icon icon-empty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/>
+              <path d="m3 12 9 4.5 9-4.5"/>
+              <path d="m3 16.5 9 4.5 9-4.5"/>
+            </svg>
+            <p class="empty-title" data-i18n="snapshots.empty_title">No matching snapshots found</p>
+            <p class="prose" data-i18n="snapshots.empty_desc">Adjust your search criteria or push snapshots from a client with bakguard sync.</p>
           </div>
         </div>
 
-        <aside id="detail-panel" class="card detail-card" aria-label="Snapshot details" hidden>
-          <div class="card-header">
-            <div>
-              <h2 class="detail-heading">Snapshot Inspector</h2>
-              <p id="detail-id" class="mono muted"></p>
+        <aside id="detail-panel" class="panel detail-card" aria-label="Snapshot details" data-i18n-aria-label="detail.aria" hidden>
+          <div class="pane-header detail-header">
+            <div class="detail-header-title">
+              <div class="detail-title-row">
+                <h2 class="detail-heading" data-i18n="detail.heading">Snapshot Inspector</h2>
+                <button id="copy-detail-id-btn" class="btn btn-ghost btn-xs" type="button" title="Copy snapshot ID" data-i18n-title="actions.copy_id">
+                  <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="11" height="11" rx="2"/>
+                    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                  </svg>
+                  <span id="copy-detail-id-label" data-i18n="actions.copy_id">Copy ID</span>
+                </button>
+              </div>
+              <p id="detail-id" class="mono muted detail-id-line"></p>
             </div>
-            <button id="close-detail-btn" class="btn btn-ghost" type="button">Close</button>
+            <button id="close-detail-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="actions.close">Close</button>
           </div>
-          <div id="detail-sensitivity" class="detail-block" hidden></div>
-          <dl id="detail-meta" class="meta-grid"></dl>
-          <div id="detail-git-wrap" class="detail-block" hidden>
-            <h3>Git Context</h3>
-            <dl id="detail-git" class="meta-grid"></dl>
-          </div>
-          <div id="detail-tags-wrap" class="detail-block" hidden>
-            <h3>Tags</h3>
-            <div id="detail-tags" class="tag-list"></div>
-          </div>
-          <div class="detail-block">
-            <h3>Entries</h3>
-            <div class="table-wrap">
-              <table class="entries-table">
-                <thead>
-                  <tr>
-                    <th>Path</th>
-                    <th>Size</th>
-                    <th>Mode</th>
-                    <th>Digest / Target</th>
-                  </tr>
-                </thead>
-                <tbody id="detail-entries"></tbody>
-              </table>
+
+          <div class="detail-body">
+            <div id="detail-sensitivity" class="detail-block detail-block-first" hidden></div>
+            <dl id="detail-meta" class="meta-grid"></dl>
+            <div id="detail-git-wrap" class="detail-block" hidden>
+              <h3 data-i18n="detail.git_context">Git Context</h3>
+              <dl id="detail-git" class="meta-grid"></dl>
+            </div>
+            <div id="detail-tags-wrap" class="detail-block" hidden>
+              <h3 data-i18n="detail.tags">Tags</h3>
+              <div id="detail-tags" class="tag-list"></div>
+            </div>
+            <div class="detail-block">
+              <h3 data-i18n="detail.entries">Entries</h3>
+              <div class="table-wrap table-wrap-compact">
+                <table class="entries-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" data-i18n="detail.col_path">Path</th>
+                      <th scope="col" class="col-num" data-i18n="detail.col_size">Size</th>
+                      <th scope="col" data-i18n="detail.col_mode">Mode</th>
+                      <th scope="col" data-i18n="detail.col_digest">Digest / Target</th>
+                    </tr>
+                  </thead>
+                  <tbody id="detail-entries"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </aside>
