@@ -766,6 +766,135 @@ func (s *Service) DeleteSnapshotWithOptions(ctx context.Context, req DeleteSnaps
 	return resp, nil
 }
 
+// DeleteSnapshotsBatch removes multiple snapshots locally and optionally from synced remote stores,
+// reusing each opened remote repository connection across the batch for speed.
+func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsBatchRequest) (*DeleteSnapshotsBatchResponse, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	seen := make(map[string]struct{}, len(req.SnapshotIDs))
+	ids := make([]string, 0, len(req.SnapshotIDs))
+	for _, raw := range req.SnapshotIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("at least one snapshot id is required")
+	}
+
+	cfg, paths, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	openedRemotes := make(map[string]*cas.Repo)
+	var closeFns []func()
+	defer func() {
+		for _, fn := range closeFns {
+			fn()
+		}
+	}()
+
+	getRemoteRepo := func(remoteName string) (*cas.Repo, bool, error) {
+		if repo, ok := openedRemotes[remoteName]; ok {
+			return repo, true, nil
+		}
+		rc, ok := cfg.GetRemote(remoteName)
+		if !ok {
+			return nil, false, nil
+		}
+		repo, closeFn, openErr := s.openRemoteRepo(ctx, rc, paths, false)
+		if openErr != nil {
+			return nil, true, openErr
+		}
+		openedRemotes[remoteName] = repo
+		closeFns = append(closeFns, closeFn)
+		return repo, true, nil
+	}
+
+	resp := &DeleteSnapshotsBatchResponse{
+		DeletedIDs: make([]string, 0, len(ids)),
+	}
+	remoteDeletedSet := make(map[string]struct{})
+
+	for _, id := range ids {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return resp, ctxErr
+		}
+		m, _, remotes, getErr := cat.GetSnapshot(id)
+		if getErr != nil {
+			if resp.Failed == nil {
+				resp.Failed = make(map[string]string)
+			}
+			resp.Failed[id] = getErr.Error()
+			continue
+		}
+
+		remoteFailed := false
+		if req.DeleteRemote && len(remotes) > 0 {
+			for _, remoteName := range remotes {
+				remoteRepo, exists, openErr := getRemoteRepo(remoteName)
+				if openErr != nil {
+					if resp.Failed == nil {
+						resp.Failed = make(map[string]string)
+					}
+					resp.Failed[id] = fmt.Sprintf("open remote %q: %v", remoteName, openErr)
+					remoteFailed = true
+					break
+				}
+				if !exists {
+					continue
+				}
+				if delErr := remoteRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+					if resp.Failed == nil {
+						resp.Failed = make(map[string]string)
+					}
+					resp.Failed[id] = fmt.Sprintf("delete remote %q: %v", remoteName, delErr)
+					remoteFailed = true
+					break
+				}
+				remoteDeletedSet[remoteName] = struct{}{}
+			}
+		}
+		if remoteFailed {
+			continue
+		}
+
+		if delErr := localRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			if resp.Failed == nil {
+				resp.Failed = make(map[string]string)
+			}
+			resp.Failed[id] = delErr.Error()
+			continue
+		}
+		if delErr := cat.DeleteSnapshot(id); delErr != nil {
+			if resp.Failed == nil {
+				resp.Failed = make(map[string]string)
+			}
+			resp.Failed[id] = delErr.Error()
+			continue
+		}
+		resp.DeletedIDs = append(resp.DeletedIDs, id)
+	}
+
+	if len(remoteDeletedSet) > 0 {
+		resp.RemotesDeleted = make([]string, 0, len(remoteDeletedSet))
+		for name := range remoteDeletedSet {
+			resp.RemotesDeleted = append(resp.RemotesDeleted, name)
+		}
+		slices.Sort(resp.RemotesDeleted)
+	}
+	return resp, nil
+}
+
 // ScanLegacy scans a directory read-only for scattered legacy backup files.
 func (s *Service) ScanLegacy(ctx context.Context, dir string) (*ScanResponse, error) {
 	s.opMu.Lock()

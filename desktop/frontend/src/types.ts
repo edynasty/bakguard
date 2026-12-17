@@ -495,3 +495,9 @@ export interface DeleteSnapshotResponse {
   local_deleted: boolean;
   remotes_deleted?: string[];
 }
+
+export interface DeleteSnapshotsBatchResponse {
+  deleted_ids: string[];
+  remotes_deleted?: string[];
+  failed?: Record<string, string>;
+}

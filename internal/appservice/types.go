@@ -119,6 +119,19 @@ type DeleteSnapshotResponse struct {
 	RemotesDeleted []string `json:"remotes_deleted,omitempty"`
 }
 
+// DeleteSnapshotsBatchRequest deletes multiple snapshots locally and optionally from synced remotes.
+type DeleteSnapshotsBatchRequest struct {
+	SnapshotIDs  []string `json:"snapshot_ids"`
+	DeleteRemote bool     `json:"delete_remote"`
+}
+
+// DeleteSnapshotsBatchResponse summarizes batch deletion across local and optional remote stores.
+type DeleteSnapshotsBatchResponse struct {
+	DeletedIDs     []string          `json:"deleted_ids"`
+	RemotesDeleted []string          `json:"remotes_deleted,omitempty"`
+	Failed         map[string]string `json:"failed,omitempty"`
+}
+
 // ConnectorTypeSpec describes one supported connector backend in the Connectors Gallery.
 type ConnectorTypeSpec struct {
 	Type               string `json:"type"`

@@ -12,6 +12,7 @@ import type {
   DaemonLogsResponse,
   DaemonStatus,
   DeleteSnapshotResponse,
+  DeleteSnapshotsBatchResponse,
   DiffResult,
   HarnessResult,
   ListSnapshotsResponse,
@@ -116,6 +117,12 @@ export const api = {
       'DeleteSnapshotWithOptions',
       [{ snapshot_id: id, delete_remote: deleteRemote }],
       { snapshot_id: id, delete_remote: deleteRemote },
+    ),
+  deleteSnapshotsBatch: (ids: string[], deleteRemote = false) =>
+    invoke<DeleteSnapshotsBatchResponse>(
+      'DeleteSnapshotsBatch',
+      [{ snapshot_ids: ids, delete_remote: deleteRemote }],
+      { snapshot_ids: ids, delete_remote: deleteRemote },
     ),
 
   listConnectorCatalog: () => invoke<ConnectorTypeSpec[]>('ListConnectorCatalog', []),

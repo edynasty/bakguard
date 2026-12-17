@@ -417,4 +417,38 @@ func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
 	if _, err := svc.GetSnapshot(ctx, s2.Manifest.SnapshotID); err == nil {
 		t.Fatal("expected s2 to remain deleted after DeleteRemote=true and pull-index")
 	}
+
+	// 3. Batch delete multiple snapshots including remote cleanup.
+	f3 := filepath.Join(root, "three.conf")
+	if err := os.WriteFile(f3, []byte("three=3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s3, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{Path: f3, Reason: "batch delete test", AutoSync: true})
+	if err != nil {
+		t.Fatalf("SaveSnapshot 3: %v", err)
+	}
+
+	batchRes, err := svc.DeleteSnapshotsBatch(ctx, DeleteSnapshotsBatchRequest{
+		SnapshotIDs:  []string{s1.Manifest.SnapshotID, s3.Manifest.SnapshotID, s3.Manifest.SnapshotID},
+		DeleteRemote: true,
+	})
+	if err != nil {
+		t.Fatalf("DeleteSnapshotsBatch: %v", err)
+	}
+	if len(batchRes.DeletedIDs) != 2 || len(batchRes.Failed) != 0 {
+		t.Fatalf("unexpected batch delete result: %+v", batchRes)
+	}
+	if len(batchRes.RemotesDeleted) != 1 || batchRes.RemotesDeleted[0] != "mock-cloud" {
+		t.Fatalf("expected mock-cloud in RemotesDeleted, got %+v", batchRes.RemotesDeleted)
+	}
+	if _, err := svc.SyncConnector(ctx, SyncRequest{Remote: "mock-cloud", Direction: "pull", PullIndex: true}); err != nil {
+		t.Fatalf("SyncConnector pull-index after batch delete: %v", err)
+	}
+	listRes, err := svc.ListSnapshots(ctx, ListSnapshotsRequest{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListSnapshots: %v", err)
+	}
+	if listRes.Count != 0 {
+		t.Fatalf("expected 0 snapshots after batch remote delete + pull-index, got %d", listRes.Count)
+	}
 }

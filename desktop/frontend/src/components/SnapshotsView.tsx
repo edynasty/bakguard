@@ -90,8 +90,12 @@ export function SnapshotsView({
 
   // Modals
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteTargetMode, setDeleteTargetMode] = useState<'single' | 'batch'>('single');
   const [deleteRemote, setDeleteRemote] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [checkedIDs, setCheckedIDs] = useState<string[]>([]);
+  const lastClickedIdxRef = useRef<number | null>(null);
 
   const [showRestore, setShowRestore] = useState(false);
   const [restoreTo, setRestoreTo] = useState('');
@@ -212,7 +216,128 @@ export function SnapshotsView({
     }
   };
 
+  // Keep checkedIDs strictly scoped to currently visible items so filtered-out items are never deleted silently.
+  useEffect(() => {
+    setCheckedIDs((prev) => {
+      if (prev.length === 0) return prev;
+      const visible = new Set(items.map((it) => it.snapshot_id));
+      const next = prev.filter((id) => visible.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [items]);
+
+  // Escape exits multi-select mode cleanly.
+  useEffect(() => {
+    if (!selectMode) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showDeleteConfirm) {
+        setSelectMode(false);
+        setCheckedIDs([]);
+        lastClickedIdxRef.current = null;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectMode, showDeleteConfirm]);
+
+  const toggleSelectMode = () => {
+    if (selectMode) {
+      setSelectMode(false);
+      setCheckedIDs([]);
+      lastClickedIdxRef.current = null;
+    } else {
+      setSelectMode(true);
+    }
+  };
+
+  const handleRowClick = (
+    item: SnapshotSummary,
+    idx: number,
+    e: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    const isMeta = e.metaKey || e.ctrlKey;
+    const isShift = e.shiftKey;
+
+    if (selectMode || isMeta || (isShift && lastClickedIdxRef.current !== null)) {
+      if (!selectMode) {
+        setSelectMode(true);
+      }
+      if (isShift && lastClickedIdxRef.current !== null) {
+        const start = Math.min(lastClickedIdxRef.current, idx);
+        const end = Math.max(lastClickedIdxRef.current, idx);
+        const rangeIDs = items.slice(start, end + 1).map((it) => it.snapshot_id);
+        setCheckedIDs((prev) => Array.from(new Set([...prev, ...rangeIDs])));
+      } else {
+        setCheckedIDs((prev) =>
+          prev.includes(item.snapshot_id)
+            ? prev.filter((id) => id !== item.snapshot_id)
+            : [...prev, item.snapshot_id],
+        );
+      }
+      lastClickedIdxRef.current = idx;
+      onSelectID(item.snapshot_id);
+      return;
+    }
+
+    lastClickedIdxRef.current = idx;
+    onSelectID(item.snapshot_id);
+    setDetailTab('details');
+  };
+
+  const handleToggleSelectAll = () => {
+    if (items.length === 0) return;
+    if (checkedIDs.length === items.length) {
+      setCheckedIDs([]);
+    } else {
+      setCheckedIDs(items.map((it) => it.snapshot_id));
+    }
+  };
+
   const handleDelete = async () => {
+    if (deleteTargetMode === 'batch') {
+      if (checkedIDs.length === 0) return;
+      setDeleting(true);
+      try {
+        const res = await api.deleteSnapshotsBatch(checkedIDs, deleteRemote);
+        const deletedSet = new Set(res.deleted_ids || []);
+        const okCount = deletedSet.size;
+        const failCount = res.failed ? Object.keys(res.failed).length : 0;
+
+        setShowDeleteConfirm(false);
+        setDeleteRemote(false);
+        if (deletedSet.has(selectedID)) {
+          onSelectID('');
+        }
+        if (failCount > 0) {
+          setCheckedIDs((prev) => prev.filter((id) => !deletedSet.has(id)));
+          const firstErr = Object.values(res.failed || {})[0] || '';
+          onNotify(
+            `${t(locale, 'batchDeletePartialMsg', { ok: okCount, fail: failCount })}${firstErr ? `: ${firstErr}` : ''}`,
+            true,
+          );
+        } else {
+          setCheckedIDs([]);
+          setSelectMode(false);
+          if (res.remotes_deleted && res.remotes_deleted.length > 0) {
+            onNotify(
+              t(locale, 'batchDeleteRemoteDoneMsg', {
+                count: okCount,
+                remotes: res.remotes_deleted.join(', '),
+              }),
+            );
+          } else {
+            onNotify(t(locale, 'batchDeleteLocalDoneMsg', { count: okCount }));
+          }
+        }
+        onChanged();
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setDeleting(false);
+      }
+      return;
+    }
+
     if (!detail) return;
     setDeleting(true);
     try {
@@ -275,6 +400,17 @@ export function SnapshotsView({
   const m = detail?.manifest;
   const legacyFileName = m ? extractLegacyName(m.tags) : '';
   const visibleTags = (m?.tags || []).filter((tag) => !tag.startsWith('legacy:'));
+  const checkedSet = new Set(checkedIDs);
+  const checkedItems = items.filter((it) => checkedSet.has(it.snapshot_id));
+  const deleteDialogRemotes: string[] =
+    deleteTargetMode === 'batch'
+      ? Array.from(
+          new Set(
+            checkedItems.flatMap((it) => (it.remotes && it.remotes.length > 0 ? it.remotes : [])),
+          ),
+        ).sort()
+      : detail?.remotes || [];
+  const allChecked = items.length > 0 && checkedIDs.length === items.length;
 
   return (
     <div className="content-fill">
@@ -312,11 +448,48 @@ export function SnapshotsView({
                   {t(locale, 'filterRemoteOnly')}
                 </button>
               </div>
-              <span className="filter-count tabular">
-                {t(locale, 'recordsTotalCount', { count: items.length })}
-              </span>
+              <div className="filter-right-meta">
+                <span className="filter-count tabular">
+                  {t(locale, 'recordsTotalCount', { count: items.length })}
+                </span>
+                {items.length > 0 && (
+                  <button
+                    type="button"
+                    className={`filter-select-btn ${selectMode ? 'active' : ''}`}
+                    onClick={toggleSelectMode}
+                  >
+                    {selectMode ? t(locale, 'multiSelectDoneBtn') : t(locale, 'multiSelectBtn')}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
+
+          {selectMode && (
+            <div className="batch-action-bar">
+              <div className="batch-action-left">
+                <button type="button" className="batch-link-btn" onClick={handleToggleSelectAll}>
+                  {allChecked ? t(locale, 'deselectAllBtn') : t(locale, 'selectAllBtn')}
+                </button>
+                <span className="batch-count-text">
+                  {t(locale, 'selectedCountLabel', { count: checkedIDs.length })}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={checkedIDs.length === 0}
+                onClick={() => {
+                  setDeleteTargetMode('batch');
+                  setDeleteRemote(false);
+                  setShowDeleteConfirm(true);
+                }}
+              >
+                <TrashIcon size={12} />
+                {t(locale, 'batchDeleteBtn', { count: checkedIDs.length })}
+              </button>
+            </div>
+          )}
 
           <div className="snapshots-list-scroll">
             {loadingList && items.length === 0 ? (
@@ -329,41 +502,63 @@ export function SnapshotsView({
                 <div className="empty-state-desc">{t(locale, 'emptySnapshotsDesc')}</div>
               </div>
             ) : (
-              items.map((item) => (
-                <button
-                  key={item.snapshot_id}
-                  type="button"
-                  className={`snap-row ${item.snapshot_id === selectedID ? 'selected' : ''}`}
-                  onClick={() => {
-                    onSelectID(item.snapshot_id);
-                    setDetailTab('details');
-                  }}
-                >
-                  <div className="snap-row-top">
-                    <span className="snap-row-name">{basename(item.source_path)}</span>
-                    <span className="snap-row-time">{formatRelativeTime(item.created_at, locale)}</span>
-                  </div>
-                  <div className="snap-row-sub" title={item.source_path}>
-                    {formatRowSubtitle(item)}
-                  </div>
-                  <div className="snap-row-footer">
-                    <span className="snap-meta-text tabular">
-                      {retentionShortLabel(item.retention_class, locale)} · {formatBytes(item.total_size)}
-                    </span>
-                    <div className="snap-row-badges">
-                      {item.sensitive && (
-                        <span className="snap-tag purple" title={t(locale, 'sensitiveBadge')}>
-                          <LockIcon size={9} />
-                          {t(locale, 'filterSensitive')}
+              items.map((item, idx) => {
+                const isChecked = checkedSet.has(item.snapshot_id);
+                return (
+                  <button
+                    key={item.snapshot_id}
+                    type="button"
+                    className={`snap-row ${item.snapshot_id === selectedID && !selectMode ? 'selected' : ''} ${
+                      selectMode && isChecked ? 'checked' : ''
+                    }`}
+                    onClick={(e) => handleRowClick(item, idx, e)}
+                  >
+                    {selectMode && (
+                      <span
+                        className={`snap-checkbox ${isChecked ? 'checked' : ''}`}
+                        aria-hidden="true"
+                      >
+                        {isChecked && (
+                          <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+                            <path
+                              d="M2.2 6.3 4.8 8.9 9.8 3.2"
+                              stroke="currentColor"
+                              strokeWidth="1.9"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </span>
+                    )}
+                    <div className="snap-row-content">
+                      <div className="snap-row-top">
+                        <span className="snap-row-name">{basename(item.source_path)}</span>
+                        <span className="snap-row-time">{formatRelativeTime(item.created_at, locale)}</span>
+                      </div>
+                      <div className="snap-row-sub" title={item.source_path}>
+                        {formatRowSubtitle(item)}
+                      </div>
+                      <div className="snap-row-footer">
+                        <span className="snap-meta-text tabular">
+                          {retentionShortLabel(item.retention_class, locale)} · {formatBytes(item.total_size)}
                         </span>
-                      )}
-                      {!item.has_local_blobs && (
-                        <span className="snap-tag amber">{t(locale, 'remoteOnlyBadge')}</span>
-                      )}
+                        <div className="snap-row-badges">
+                          {item.sensitive && (
+                            <span className="snap-tag purple" title={t(locale, 'sensitiveBadge')}>
+                              <LockIcon size={9} />
+                              {t(locale, 'filterSensitive')}
+                            </span>
+                          )}
+                          {!item.has_local_blobs && (
+                            <span className="snap-tag amber">{t(locale, 'remoteOnlyBadge')}</span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
@@ -414,6 +609,7 @@ export function SnapshotsView({
                     title={t(locale, 'delete')}
                     aria-label={t(locale, 'delete')}
                     onClick={() => {
+                      setDeleteTargetMode('single');
                       setDeleteRemote(false);
                       setShowDeleteConfirm(true);
                     }}
@@ -654,8 +850,8 @@ export function SnapshotsView({
         </div>
       </div>
 
-      {/* Delete Confirm Sheet */}
-      {showDeleteConfirm && m && (
+      {/* Delete Confirm Sheet (Single or Batch) */}
+      {showDeleteConfirm && (deleteTargetMode === 'batch' ? checkedIDs.length > 0 : Boolean(m)) && (
         <div
           className="sheet-backdrop"
           onClick={() => {
@@ -664,17 +860,37 @@ export function SnapshotsView({
         >
           <div className="sheet sheet-sm" onClick={(e) => e.stopPropagation()} role="dialog">
             <div className="sheet-header">
-              <div className="sheet-title">{t(locale, 'deleteConfirmTitle')}</div>
+              <div className="sheet-title">
+                {deleteTargetMode === 'batch'
+                  ? t(locale, 'batchDeleteConfirmTitle', { count: checkedIDs.length })
+                  : t(locale, 'deleteConfirmTitle')}
+              </div>
             </div>
             <div className="sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
                 {t(locale, 'deleteConfirmBody')}
               </p>
-              <div className="mono" style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>
-                {basename(m.source_path)} · {m.snapshot_id}
-              </div>
 
-              {detail && detail.remotes.length > 0 && (
+              {deleteTargetMode === 'batch' ? (
+                <div className="mono" style={{ color: 'var(--text-tertiary)', fontSize: 12, lineHeight: 1.55 }}>
+                  {checkedItems.slice(0, 4).map((it) => (
+                    <div key={it.snapshot_id} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {basename(it.source_path)} · {it.snapshot_id.slice(0, 12)}
+                    </div>
+                  ))}
+                  {checkedItems.length > 4 && (
+                    <div>{t(locale, 'batchDeleteMoreFiles', { count: checkedItems.length - 4 })}</div>
+                  )}
+                </div>
+              ) : (
+                m && (
+                  <div className="mono" style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>
+                    {basename(m.source_path)} · {m.snapshot_id}
+                  </div>
+                )
+              )}
+
+              {deleteDialogRemotes.length > 0 && (
                 <div
                   className="inset-group"
                   style={{
@@ -684,14 +900,14 @@ export function SnapshotsView({
                   <div className="inset-row" style={{ gap: 12 }}>
                     <div className="inset-row-label">
                       <div className="inset-row-title">
-                        {t(locale, 'deleteRemoteToggle', { remotes: detail.remotes.join(', ') })}
+                        {t(locale, 'deleteRemoteToggle', { remotes: deleteDialogRemotes.join(', ') })}
                       </div>
                       <div
                         className="inset-row-desc"
                         style={{ color: deleteRemote ? 'var(--red)' : undefined }}
                       >
                         {deleteRemote
-                          ? t(locale, 'deleteRemoteHintOn', { remotes: detail.remotes.join(', ') })
+                          ? t(locale, 'deleteRemoteHintOn', { remotes: deleteDialogRemotes.join(', ') })
                           : t(locale, 'deleteRemoteHintOff')}
                       </div>
                     </div>
@@ -727,9 +943,9 @@ export function SnapshotsView({
                 >
                   {deleting
                     ? t(locale, 'deletingBtn')
-                    : deleteRemote && detail && detail.remotes.length > 0
+                    : deleteRemote && deleteDialogRemotes.length > 0
                       ? t(locale, 'confirmDeleteBoth')
-                      : detail && detail.remotes.length > 0
+                      : deleteDialogRemotes.length > 0
                         ? t(locale, 'confirmDeleteLocal')
                         : t(locale, 'confirmDelete')}
                 </button>

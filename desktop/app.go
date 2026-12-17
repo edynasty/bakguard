@@ -129,6 +129,11 @@ func (a *App) DeleteSnapshotWithOptions(req appservice.DeleteSnapshotRequest) (*
 	return a.svc.DeleteSnapshotWithOptions(a.callCtx(), req)
 }
 
+// DeleteSnapshotsBatch deletes multiple snapshots locally and optionally from synced cloud/remote stores.
+func (a *App) DeleteSnapshotsBatch(req appservice.DeleteSnapshotsBatchRequest) (*appservice.DeleteSnapshotsBatchResponse, error) {
+	return a.svc.DeleteSnapshotsBatch(a.callCtx(), req)
+}
+
 // ListConnectorCatalog returns all 12 supported connector specifications.
 func (a *App) ListConnectorCatalog() []appservice.ConnectorTypeSpec {
 	return a.svc.ListConnectorCatalog()
