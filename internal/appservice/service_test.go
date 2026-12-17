@@ -7,6 +7,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/edynasty/bakguard/internal/syncer"
 )
 
 func setupIsolatedEnv(t *testing.T) (string, *Service) {
@@ -486,5 +489,77 @@ func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
 	}
 	if listRes.Count != 0 {
 		t.Fatalf("expected 0 snapshots after batch delete + pull-index, got %d", listRes.Count)
+	}
+}
+
+func TestListSnapshotsDoesNotBlockDuringSync(t *testing.T) {
+	root, svc := setupIsolatedEnv(t)
+	ctx := context.Background()
+
+	if _, err := svc.InitVault(ctx, InitVaultRequest{Encrypt: true}); err != nil {
+		t.Fatalf("InitVault: %v", err)
+	}
+	sample := filepath.Join(root, "app.yaml")
+	if err := os.WriteFile(sample, []byte("port: 8080\n"), 0o644); err != nil {
+		t.Fatalf("write sample: %v", err)
+	}
+	saved, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{
+		Path:   sample,
+		Reason: "before edit",
+	})
+	if err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	snapID := saved.Manifest.SnapshotID
+
+	// Simulate an active long-running SyncConnector holding syncMu and reporting progress.
+	svc.syncMu.Lock()
+	svc.setSyncProgress(&syncer.ProgressSnapshot{
+		Remote:      "google-drive",
+		Direction:   "push",
+		Concurrency: syncer.DefaultPushConcurrency,
+		Total:       1,
+		Items: map[string]syncer.ItemProgress{
+			snapID: {
+				SnapshotID: snapID,
+				Name:       "app.yaml",
+				Status:     "uploading",
+				Progress:   0.5,
+			},
+		},
+	})
+	defer func() {
+		svc.setSyncProgress(nil)
+		svc.syncMu.Unlock()
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		res, listErr := svc.ListSnapshots(ctx, ListSnapshotsRequest{Limit: 20})
+		if listErr != nil {
+			done <- listErr
+			return
+		}
+		if res.Count != 1 {
+			t.Errorf("expected 1 snapshot, got %d", res.Count)
+		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ListSnapshots during sync: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListSnapshots blocked while syncMu was held")
+	}
+
+	st, err := svc.GetDaemonStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetDaemonStatus: %v", err)
+	}
+	if !st.Syncing || st.Progress == nil || st.Progress.Remote != "google-drive" || st.Progress.Total != 1 {
+		t.Fatalf("expected in-process sync progress in GetDaemonStatus, got %+v", st)
 	}
 }

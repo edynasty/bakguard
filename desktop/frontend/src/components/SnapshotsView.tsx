@@ -17,6 +17,7 @@ import type {
   SnapshotDeleteMode,
   SnapshotDetailResponse,
   SnapshotSummary,
+  SyncProgressSnapshot,
 } from '../types';
 import {
   CheckCircleIcon,
@@ -34,6 +35,7 @@ interface Props {
   selectedID: string;
   onSelectID: (id: string) => void;
   refreshToken: number;
+  syncProgress?: SyncProgressSnapshot | null;
   onChanged: () => void;
   onTotalCountSync?: (count: number) => void;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -73,6 +75,7 @@ export function SnapshotsView({
   selectedID,
   onSelectID,
   refreshToken,
+  syncProgress,
   onChanged,
   onTotalCountSync,
   onNotify,
@@ -104,8 +107,77 @@ export function SnapshotsView({
   const [restoreSafety, setRestoreSafety] = useState(true);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restorePreview, setRestorePreview] = useState<RestoreResult | null>(null);
+  const [recentlyDone, setRecentlyDone] = useState<Record<string, boolean>>({});
+  const [syncReloadTick, setSyncReloadTick] = useState(0);
+  const prevItemStatusRef = useRef<Record<string, string>>({});
+  const prevSyncCompletedRef = useRef(0);
+  const prevSyncActiveRef = useRef(false);
+  const doneTimersRef = useRef<Record<string, number>>({});
   const selectedIDRef = useRef(selectedID);
   selectedIDRef.current = selectedID;
+
+  useEffect(() => {
+    return () => {
+      for (const tid of Object.values(doneTimersRef.current)) {
+        window.clearTimeout(tid);
+      }
+      doneTimersRef.current = {};
+    };
+  }, []);
+
+  // Detect per-file queued/uploading -> done transitions for a brief completion glow,
+  // and silently refresh list metadata as uploads complete so cloud badges stay current.
+  useEffect(() => {
+    const curItems = syncProgress?.items || {};
+    const prevStatuses = prevItemStatusRef.current;
+    const newlyDone: string[] = [];
+    for (const [id, item] of Object.entries(curItems)) {
+      const prev = prevStatuses[id];
+      if (item.status === 'done' && (prev === 'queued' || prev === 'uploading')) {
+        newlyDone.push(id);
+      }
+    }
+    const nextStatuses: Record<string, string> = {};
+    for (const [id, item] of Object.entries(curItems)) {
+      nextStatuses[id] = item.status;
+    }
+    prevItemStatusRef.current = nextStatuses;
+
+    if (newlyDone.length > 0) {
+      setRecentlyDone((prev) => {
+        const updated = { ...prev };
+        for (const id of newlyDone) updated[id] = true;
+        return updated;
+      });
+      for (const id of newlyDone) {
+        if (doneTimersRef.current[id]) {
+          window.clearTimeout(doneTimersRef.current[id]);
+        }
+        doneTimersRef.current[id] = window.setTimeout(() => {
+          delete doneTimersRef.current[id];
+          setRecentlyDone((prev) => {
+            if (!prev[id]) return prev;
+            const updated = { ...prev };
+            delete updated[id];
+            return updated;
+          });
+        }, 1200);
+      }
+    }
+
+    const isActive = Boolean(
+      syncProgress && syncProgress.total > 0 && syncProgress.completed + syncProgress.failed < syncProgress.total,
+    );
+    const completed = syncProgress?.completed || 0;
+    if (
+      (isActive && completed > prevSyncCompletedRef.current) ||
+      (!isActive && prevSyncActiveRef.current)
+    ) {
+      setSyncReloadTick((n) => n + 1);
+    }
+    prevSyncCompletedRef.current = completed;
+    prevSyncActiveRef.current = isActive;
+  }, [syncProgress]);
 
   useEffect(() => {
     let active = true;
@@ -139,7 +211,7 @@ export function SnapshotsView({
     return () => {
       active = false;
     };
-  }, [searchQuery, retentionFilter, onlySensitive, onlyRemote, refreshToken, onNotify, onSelectID, onTotalCountSync]);
+  }, [searchQuery, retentionFilter, onlySensitive, onlyRemote, refreshToken, syncReloadTick, onNotify, onSelectID, onTotalCountSync]);
 
   // Arrow-key navigation inside the backups list (native macOS list behavior)
   useEffect(() => {
@@ -184,7 +256,7 @@ export function SnapshotsView({
     return () => {
       active = false;
     };
-  }, [selectedID, refreshToken, onNotify]);
+  }, [selectedID, refreshToken, syncReloadTick, onNotify]);
 
   useEffect(() => {
     if (detailTab !== 'diff' || !selectedID || diffData) return;
@@ -523,6 +595,42 @@ export function SnapshotsView({
             </div>
           )}
 
+          {syncProgress &&
+            syncProgress.total > 0 &&
+            syncProgress.completed + syncProgress.failed < syncProgress.total && (() => {
+              const doneCount = syncProgress.completed + syncProgress.failed;
+              const overallPct =
+                syncProgress.bytes_total > 0
+                  ? Math.max(
+                      3,
+                      Math.min(100, Math.round((syncProgress.bytes_sent / syncProgress.bytes_total) * 100)),
+                    )
+                  : Math.max(3, Math.min(100, Math.round((doneCount / syncProgress.total) * 100)));
+              return (
+                <div className="sync-progress-banner" role="status" aria-live="polite">
+                  <div className="sync-progress-top">
+                    <span className="sync-progress-title tabular">
+                      <span className="status-dot syncing" />
+                      {t(locale, 'syncBannerTitle', {
+                        remote: syncProgress.remote,
+                        done: doneCount,
+                        total: syncProgress.total,
+                      })}
+                    </span>
+                    <span className="sync-progress-meta tabular">
+                      {syncProgress.bytes_total > 0
+                        ? `${formatBytes(syncProgress.bytes_sent)} / ${formatBytes(syncProgress.bytes_total)} · `
+                        : ''}
+                      {t(locale, 'syncBannerConcurrency', { n: syncProgress.concurrency || 1 })}
+                    </span>
+                  </div>
+                  <div className="sync-progress-track">
+                    <div className="sync-progress-fill" style={{ width: `${overallPct}%` }} />
+                  </div>
+                </div>
+              );
+            })()}
+
           <div className="snapshots-list-scroll">
             {loadingList && items.length === 0 ? (
               <div className="empty-state" style={{ padding: 32 }}>
@@ -536,15 +644,44 @@ export function SnapshotsView({
             ) : (
               items.map((item, idx) => {
                 const isChecked = checkedSet.has(item.snapshot_id);
+                const up = syncProgress?.items?.[item.snapshot_id];
+                const isQueued = up?.status === 'queued';
+                const isUploading = up?.status === 'uploading';
+                const isUploadError = up?.status === 'error';
+                const isJustDone = Boolean(recentlyDone[item.snapshot_id]);
+                const rawProg = isUploading ? Math.max(0, Math.min(1, up.progress || 0)) : 0;
+                const pct = isUploading ? Math.max(4, Math.min(99, Math.round(rawProg * 100))) : 0;
+                const uploadingStyle = isUploading
+                  ? {
+                      opacity: Number((0.46 + 0.54 * rawProg).toFixed(3)),
+                      filter: `saturate(${(0.2 + 0.8 * rawProg).toFixed(2)})`,
+                    }
+                  : undefined;
                 return (
                   <button
                     key={item.snapshot_id}
                     type="button"
                     className={`snap-row ${item.snapshot_id === selectedID && !selectMode ? 'selected' : ''} ${
                       selectMode && isChecked ? 'checked' : ''
-                    }`}
+                    } ${isQueued ? 'is-queued' : ''} ${isUploading ? 'is-uploading' : ''} ${
+                      isJustDone ? 'is-upload-done' : ''
+                    } ${isUploadError ? 'is-upload-error' : ''}`}
                     onClick={(e) => handleRowClick(item, idx, e)}
                   >
+                    {isUploading && (
+                      <>
+                        <span
+                          className="snap-upload-fill"
+                          style={{ width: `${pct}%` }}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="snap-upload-bar"
+                          style={{ width: `${pct}%` }}
+                          aria-hidden="true"
+                        />
+                      </>
+                    )}
                     {selectMode && (
                       <span
                         className={`snap-checkbox ${isChecked ? 'checked' : ''}`}
@@ -563,7 +700,7 @@ export function SnapshotsView({
                         )}
                       </span>
                     )}
-                    <div className="snap-row-content">
+                    <div className="snap-row-content" style={uploadingStyle}>
                       <div className="snap-row-top">
                         <span className="snap-row-name">{basename(item.source_path)}</span>
                         <span className="snap-row-time">{formatRelativeTime(item.created_at, locale)}</span>
@@ -576,6 +713,22 @@ export function SnapshotsView({
                           {retentionShortLabel(item.retention_class, locale)} · {formatBytes(item.total_size)}
                         </span>
                         <div className="snap-row-badges">
+                          {isQueued && (
+                            <span className="snap-tag neutral">{t(locale, 'syncItemQueued')}</span>
+                          )}
+                          {isUploading && (
+                            <span className="snap-tag accent tabular">
+                              {t(locale, 'syncItemUploading', { pct })}
+                            </span>
+                          )}
+                          {isJustDone && (
+                            <span className="snap-tag green">{t(locale, 'syncItemDone')}</span>
+                          )}
+                          {isUploadError && (
+                            <span className="snap-tag red" title={up?.error || ''}>
+                              {t(locale, 'syncItemError')}
+                            </span>
+                          )}
                           {item.sensitive && (
                             <span className="snap-tag purple" title={t(locale, 'sensitiveBadge')}>
                               <LockIcon size={9} />

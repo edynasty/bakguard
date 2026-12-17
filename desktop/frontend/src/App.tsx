@@ -70,6 +70,7 @@ export function App() {
   const [editConnectorName, setEditConnectorName] = useState('');
   const [testResults, setTestResults] = useState<Record<string, ConnectorTestResponse>>({});
   const [syncingAll, setSyncingAll] = useState(false);
+  const [localSyncing, setLocalSyncing] = useState(false);
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPromptEvent | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -222,22 +223,36 @@ export function App() {
     }
   }, [activeTab, loadData]);
 
-  // Poll gently while the background daemon is actively syncing so status & counts update live.
+  // Poll smoothly while either the background daemon or an in-process push is active so
+  // per-file upload progress and status stay live without stalling the UI.
+  const isActivelySyncing = Boolean(daemonStatus?.syncing) || syncingAll || localSyncing;
   useEffect(() => {
-    if (!daemonStatus?.running || !daemonStatus.syncing) return undefined;
-    const timer = window.setInterval(async () => {
+    if (!isActivelySyncing) return undefined;
+    let inFlight = false;
+    let sawSyncing = Boolean(daemonStatus?.syncing);
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const next = await api.getDaemonStatus();
         setDaemonStatus(next);
-        if (!next.syncing) {
+        if (next.syncing) {
+          sawSyncing = true;
+        } else if (sawSyncing && !syncingAll && !localSyncing) {
+          sawSyncing = false;
           void loadData({ skipQuotas: true });
         }
       } catch {
         // Ignore transient IPC read errors.
+      } finally {
+        inFlight = false;
       }
-    }, 1800);
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 500);
     return () => window.clearInterval(timer);
-  }, [daemonStatus?.running, daemonStatus?.syncing, loadData]);
+  }, [isActivelySyncing, daemonStatus?.syncing, syncingAll, localSyncing, loadData]);
 
   const handleTotalCountSync = useCallback(
     (count: number) => {
@@ -300,6 +315,17 @@ export function App() {
   };
 
   const handleSyncSingle = async (name: string) => {
+    if (daemonStatus?.running) {
+      try {
+        const next = await api.triggerDaemonSync(name);
+        setDaemonStatus({ ...next, syncing: true });
+        notify(t(locale, 'daemonTriggeredMsg'));
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true);
+      }
+      return;
+    }
+    setLocalSyncing(true);
     try {
       const res = await api.syncConnector({ remote: name, direction: 'push' });
       const rep = res.reports?.[0];
@@ -315,6 +341,8 @@ export function App() {
       handleRefreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setLocalSyncing(false);
     }
   };
 
@@ -399,18 +427,19 @@ export function App() {
               <button
                 type="button"
                 className="toolbar-status toolbar-status-btn no-drag"
-                onClick={() => setActiveTab('settings')}
+                onClick={() => setActiveTab(isActivelySyncing ? 'records' : 'settings')}
               >
-                <span
-                  className={`status-dot ${
-                    daemonStatus?.running && daemonStatus.syncing ? 'syncing' : 'ok'
-                  }`}
-                />
-                {daemonStatus?.running
-                  ? daemonStatus.syncing
-                    ? t(locale, 'daemonToolbarSyncing')
-                    : t(locale, 'daemonToolbarActive')
-                  : t(locale, 'vaultHealthy')}
+                <span className={`status-dot ${isActivelySyncing ? 'syncing' : 'ok'}`} />
+                {isActivelySyncing
+                  ? daemonStatus?.progress && daemonStatus.progress.total > 0
+                    ? t(locale, 'daemonToolbarSyncingCount', {
+                        done: daemonStatus.progress.completed + daemonStatus.progress.failed,
+                        total: daemonStatus.progress.total,
+                      })
+                    : t(locale, 'daemonToolbarSyncing')
+                  : daemonStatus?.running
+                    ? t(locale, 'daemonToolbarActive')
+                    : t(locale, 'vaultHealthy')}
               </button>
             )}
           </div>
@@ -479,7 +508,7 @@ export function App() {
             overview={overview}
             quotas={quotas}
             testResults={testResults}
-            syncingAll={syncingAll || Boolean(daemonStatus?.running && daemonStatus.syncing)}
+            syncingAll={isActivelySyncing}
             onAddLocation={openAddLocation}
             onOpenAgents={() => setActiveTab('agents')}
             onOpenMigrateTransfer={() => openMigration('transfer', 'local')}
@@ -517,6 +546,7 @@ export function App() {
             }
             onChanged={handleRefreshAll}
             onNotify={notify}
+            onTriggerPush={handleSyncSingle}
             onRelocateLocal={() => openMigration('relocate', 'local')}
             onMigrateFrom={(src) => openMigration('transfer', src)}
             openAddSignal={openAddConnSignal}
@@ -556,6 +586,7 @@ export function App() {
             selectedID={selectedSnapshotID}
             onSelectID={setSelectedSnapshotID}
             refreshToken={refreshToken}
+            syncProgress={daemonStatus?.progress ?? null}
             onChanged={handleRefreshAll}
             onTotalCountSync={handleTotalCountSync}
             onNotify={notify}

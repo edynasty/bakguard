@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -351,5 +353,72 @@ func TestSyncCrossKeyDetectsCorruptedSourceBlob(t *testing.T) {
 	var out bytes.Buffer
 	if err := encB.GetBlob(ctx, mSame.Entries[0].SHA256, &out); err != nil || !bytes.Equal(out.Bytes(), orig) {
 		t.Fatalf("encB GetBlob failed: err=%v len=%d", err, out.Len())
+	}
+}
+
+func TestSyncPushConcurrentAndProgress(t *testing.T) {
+	ctx := context.Background()
+	localRepo := initTestRepo(t, "local", false, nil)
+	remoteRepo := initTestRepo(t, "cloud", false, nil)
+	cat := openTestCatalog(t)
+	eng := &snapshot.Engine{Repo: localRepo, Catalog: cat, HostID: "mac-conc"}
+
+	workDir := t.TempDir()
+	sharedContent := bytes.Repeat([]byte("shared-payload-"), 1024)
+	for i := range 8 {
+		p := filepath.Join(workDir, "file-"+strconv.Itoa(i)+".txt")
+		if i < 3 {
+			// First 3 snapshots share identical content to exercise concurrent in-flight blob dedup.
+			writeTestFile(t, p, sharedContent)
+		} else {
+			writeTestFile(t, p, bytes.Repeat([]byte("unique-"+strconv.Itoa(i)+"-"), 512))
+		}
+		if _, err := eng.Save(ctx, snapshot.SaveOptions{
+			Path:   p,
+			Reason: "concurrent test " + strconv.Itoa(i),
+		}); err != nil {
+			t.Fatalf("Save %d: %v", i, err)
+		}
+	}
+
+	var (
+		mu       sync.Mutex
+		seenDone int
+		sawStart bool
+		lastSnap syncer.ProgressSnapshot
+	)
+	rep, err := syncer.Push(ctx, localRepo, cat, remoteRepo, config.RemoteConfig{Name: "cloud", Type: "local"}, syncer.PushOptions{
+		Concurrency: 4,
+		OnProgress: func(ps syncer.ProgressSnapshot) {
+			mu.Lock()
+			defer mu.Unlock()
+			lastSnap = ps
+			for _, it := range ps.Items {
+				if it.Status == "uploading" {
+					sawStart = true
+				}
+			}
+			if ps.Completed > seenDone {
+				seenDone = ps.Completed
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("concurrent Push: %v", err)
+	}
+	if len(rep.ManifestsSynced) != 8 {
+		t.Fatalf("expected 8 manifests synced, got %d", len(rep.ManifestsSynced))
+	}
+	// 1 shared blob + 5 unique blobs = 6 transferred, 2 deduped.
+	if rep.BlobsTransferred != 6 || rep.BlobsDeduped != 2 {
+		t.Fatalf("expected 6 transferred and 2 deduped blobs, got transferred=%d deduped=%d", rep.BlobsTransferred, rep.BlobsDeduped)
+	}
+	if !sawStart || seenDone != 8 || lastSnap.Total != 8 || lastSnap.Completed != 8 {
+		t.Fatalf("unexpected progress trace: sawStart=%v seenDone=%d lastSnap=%+v", sawStart, seenDone, lastSnap)
+	}
+	for id, it := range lastSnap.Items {
+		if it.Status != "done" || it.Progress != 1.0 {
+			t.Fatalf("item %s not marked done at 1.0: %+v", id, it)
+		}
 	}
 }

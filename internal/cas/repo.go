@@ -490,6 +490,13 @@ func (r *Repo) GetBlob(ctx context.Context, sha256Hex string, dst io.Writer) err
 // CopyRawBlob copies the raw BKG1-encoded blob for sha256Hex directly to dst
 // when both repositories share identical encryption state and DEK.
 func (r *Repo) CopyRawBlob(ctx context.Context, dst *Repo, sha256Hex string) error {
+	return r.CopyRawBlobWithProgress(ctx, dst, sha256Hex, false, nil)
+}
+
+// CopyRawBlobWithProgress streams an encrypted or raw blob from r to dst without re-encoding.
+// When skipExistsCheck is true, the caller guarantees dst does not already hold sha256Hex.
+// onProgress, if non-nil, receives incremental byte counts read while uploading to dst.
+func (r *Repo) CopyRawBlobWithProgress(ctx context.Context, dst *Repo, sha256Hex string, skipExistsCheck bool, onProgress func(delta int64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -504,12 +511,14 @@ func (r *Repo) CopyRawBlob(ctx context.Context, dst *Repo, sha256Hex string) err
 	if err != nil {
 		return err
 	}
-	exists, err := dst.HasBlob(ctx, sha256Hex)
-	if err != nil {
-		return fmt.Errorf("copy raw blob %s: check destination: %w", sha256Hex, err)
-	}
-	if exists {
-		return nil
+	if !skipExistsCheck {
+		exists, err := dst.HasBlob(ctx, sha256Hex)
+		if err != nil {
+			return fmt.Errorf("copy raw blob %s: check destination: %w", sha256Hex, err)
+		}
+		if exists {
+			return nil
+		}
 	}
 
 	info, err := r.store.Stat(ctx, blobKey)
@@ -523,7 +532,11 @@ func (r *Repo) CopyRawBlob(ctx context.Context, dst *Repo, sha256Hex string) err
 	defer func() { _ = rc.Close() }()
 
 	if info.Size >= 0 {
-		if err := dst.store.Put(ctx, blobKey, rc, info.Size); err != nil {
+		var reader io.Reader = rc
+		if onProgress != nil {
+			reader = &countingReader{r: rc, onRead: onProgress}
+		}
+		if err := dst.store.Put(ctx, blobKey, reader, info.Size); err != nil {
 			return fmt.Errorf("copy raw blob %s: put destination: %w", sha256Hex, err)
 		}
 		return nil
@@ -542,10 +555,27 @@ func (r *Repo) CopyRawBlob(ctx context.Context, dst *Repo, sha256Hex string) err
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("copy raw blob %s: rewind: %w", sha256Hex, err)
 	}
-	if err := dst.store.Put(ctx, blobKey, tmp, n); err != nil {
+	var reader io.Reader = tmp
+	if onProgress != nil {
+		reader = &countingReader{r: tmp, onRead: onProgress}
+	}
+	if err := dst.store.Put(ctx, blobKey, reader, n); err != nil {
 		return fmt.Errorf("copy raw blob %s: put destination: %w", sha256Hex, err)
 	}
 	return nil
+}
+
+type countingReader struct {
+	r      io.Reader
+	onRead func(delta int64)
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && c.onRead != nil {
+		c.onRead(int64(n))
+	}
+	return n, err
 }
 
 func (r *Repo) sameEncryption(other *Repo) bool {

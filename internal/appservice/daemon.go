@@ -54,6 +54,12 @@ func (s *Service) GetDaemonStatus(ctx context.Context) (*daemon.Status, error) {
 		return nil, err
 	}
 	st := daemon.CombinedStatus(ctx, cfg, paths)
+	if !st.Syncing {
+		if cp := s.currentSyncProgress(); cp != nil {
+			st.Syncing = true
+			st.Progress = cp
+		}
+	}
 	return &st, nil
 }
 

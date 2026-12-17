@@ -49,6 +49,7 @@ interface Props {
   onTestResult: (name: string, res: ConnectorTestResponse) => void;
   onChanged: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
+  onTriggerPush?: (name: string) => Promise<void>;
   onRelocateLocal: () => void;
   onMigrateFrom: (source: string) => void;
   openAddSignal: number;
@@ -250,6 +251,7 @@ export function ConnectorsView({
   onTestResult,
   onChanged,
   onNotify,
+  onTriggerPush,
   onRelocateLocal,
   onMigrateFrom,
   openAddSignal,
@@ -344,6 +346,10 @@ export function ConnectorsView({
   const handleSync = async (name: string, direction: 'push' | 'pull', pullIndex = false) => {
     setBusy(name, `${direction}-${pullIndex}`);
     try {
+      if (direction === 'push' && !pullIndex && onTriggerPush) {
+        await onTriggerPush(name);
+        return;
+      }
       const res = await api.syncConnector({ remote: name, direction, pull_index: pullIndex });
       const rep = res.reports?.[0];
       if (rep) {

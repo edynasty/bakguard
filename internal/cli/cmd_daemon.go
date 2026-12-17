@@ -120,6 +120,10 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 
 		pushRep, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
 			AllowPlaintextSensitive: false,
+			Concurrency:             syncer.DefaultPushConcurrency,
+			OnProgress: func(ps syncer.ProgressSnapshot) {
+				daemon.ReportProgress(ctx, ps)
+			},
 		})
 		if pushErr != nil {
 			errs = append(errs, fmt.Sprintf("%s push: %v", rCfg.Name, pushErr))

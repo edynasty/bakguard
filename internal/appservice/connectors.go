@@ -14,6 +14,7 @@ import (
 	"github.com/edynasty/bakguard/internal/cas"
 	"github.com/edynasty/bakguard/internal/cli"
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/store"
 	"github.com/edynasty/bakguard/internal/store/gdrive"
 	"github.com/edynasty/bakguard/internal/store/icloud"
@@ -293,9 +294,11 @@ func (s *Service) DeleteConnector(ctx context.Context, name string) error {
 }
 
 // SyncConnector runs additive push or pull against one or all connectors.
+// It serializes on syncMu rather than opMu so read-only queries (such as ListSnapshots)
+// remain responsive while long uploads are running.
 func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 
 	dir := strings.ToLower(strings.TrimSpace(req.Direction))
 	if dir == "" {
@@ -329,6 +332,10 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 		targets = cfg.Remotes
 	}
 
+	if dir == "push" {
+		defer s.setSyncProgress(nil)
+	}
+
 	reports := make([]*syncer.SyncReport, 0, len(targets))
 	for _, rc := range targets {
 		remoteRepo, closeFn, err := s.openRemoteRepo(ctx, rc, paths, dir == "push")
@@ -341,6 +348,11 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 			rep, syncErr = syncer.Push(ctx, localRepo, cat, remoteRepo, rc, syncer.PushOptions{
 				SnapshotIDs:             req.SnapshotIDs,
 				AllowPlaintextSensitive: false,
+				Concurrency:             syncer.DefaultPushConcurrency,
+				OnProgress: func(ps syncer.ProgressSnapshot) {
+					s.setSyncProgress(&ps)
+					daemon.ReportProgress(ctx, ps)
+				},
 			})
 		} else {
 			rep, syncErr = syncer.Pull(ctx, localRepo, cat, remoteRepo, rc, syncer.PullOptions{

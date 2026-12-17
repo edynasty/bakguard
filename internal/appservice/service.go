@@ -43,11 +43,28 @@ type Service struct {
 	defaultScanDir string
 	onAuthPrompt   func(ev AuthPromptEvent)
 
-	opMu sync.Mutex
+	opMu sync.RWMutex
+
+	syncMu         sync.Mutex
+	syncProgressMu sync.RWMutex
+	syncProgress   *syncer.ProgressSnapshot
 
 	quickAuthMu     sync.Mutex
 	quickAuthCancel context.CancelFunc
 	quickAuthGen    uint64
+}
+
+func (s *Service) setSyncProgress(ps *syncer.ProgressSnapshot) {
+	s.syncProgressMu.Lock()
+	s.syncProgress = ps.Clone()
+	s.syncProgressMu.Unlock()
+}
+
+func (s *Service) currentSyncProgress() *syncer.ProgressSnapshot {
+	s.syncProgressMu.RLock()
+	cp := s.syncProgress.Clone()
+	s.syncProgressMu.RUnlock()
+	return cp
 }
 
 // New constructs a Service using standard XDG/BakGuard paths unless overridden.
@@ -162,8 +179,8 @@ func (s *Service) makeRemoteBlobFetcher(cfg *config.Config, paths config.Paths, 
 
 // GetOverview returns vault initialization state, telemetry, recent snapshots, connectors, and agent status.
 func (s *Service) GetOverview(ctx context.Context) (*OverviewResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	return s.getOverviewLocked(ctx)
 }
 
@@ -380,8 +397,8 @@ func (s *Service) UpdateDefaults(ctx context.Context, req UpdateDefaultsRequest)
 
 // CheckPath evaluates BakGuard's deterministic backup decision gate on a target path.
 func (s *Service) CheckPath(ctx context.Context, rawPath string) (*CheckPathResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	target := expandTilde(strings.TrimSpace(rawPath))
 	if target == "" {
 		return nil, errors.New("path is required")
@@ -581,8 +598,8 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 
 // ListSnapshots queries the local FTS5 catalog.
 func (s *Service) ListSnapshots(ctx context.Context, req ListSnapshotsRequest) (*ListSnapshotsResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	_, _, _, cat, _, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
 		return nil, err
@@ -633,8 +650,8 @@ func (s *Service) ListSnapshots(ctx context.Context, req ListSnapshotsRequest) (
 
 // GetSnapshot returns full manifest details and remote sync status for one snapshot.
 func (s *Service) GetSnapshot(ctx context.Context, id string) (*SnapshotDetailResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, errors.New("snapshot id is required")
@@ -661,8 +678,8 @@ func (s *Service) GetSnapshot(ctx context.Context, id string) (*SnapshotDetailRe
 
 // DiffSnapshot compares a snapshot against disk contents (auto-fetching remote blobs if needed).
 func (s *Service) DiffSnapshot(ctx context.Context, id, toPath string) (*snapshot.DiffResult, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, errors.New("snapshot id is required")
@@ -920,8 +937,8 @@ func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsB
 
 // ScanLegacy scans a directory read-only for scattered legacy backup files.
 func (s *Service) ScanLegacy(ctx context.Context, dir string) (*ScanResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
 	_, _, _, _, eng, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
 		return nil, err

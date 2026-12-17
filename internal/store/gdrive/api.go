@@ -527,7 +527,11 @@ func (s *APIStore) doAuthRequest(ctx context.Context, buildReq func(token string
 		return nil, "", err
 	}
 
-	for attempt := range 2 {
+	const maxAttempts = 5
+	refreshedAuth := false
+	backoff := 450 * time.Millisecond
+
+	for attempt := range maxAttempts {
 		req, err := buildReq(token)
 		if err != nil {
 			return nil, token, s.redactErr(err, token)
@@ -536,18 +540,52 @@ func (s *APIStore) doAuthRequest(ctx context.Context, buildReq func(token string
 		if err != nil {
 			return nil, token, s.redactErr(err, token)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedAuth {
 			drainAndClose(resp.Body)
 			nextTok, refreshErr := s.refreshOnUnauthorized(ctx, token)
 			if refreshErr != nil {
 				return nil, token, refreshErr
 			}
 			token = nextTok
+			refreshedAuth = true
+			continue
+		}
+		if isRetryableDriveStatus(resp.StatusCode) && attempt < maxAttempts-1 {
+			wait := retryAfterDuration(resp.Header.Get("Retry-After"), backoff)
+			drainAndClose(resp.Body)
+			select {
+			case <-ctx.Done():
+				return nil, token, ctx.Err()
+			case <-time.After(wait):
+			}
+			backoff *= 2
 			continue
 		}
 		return resp, token, nil
 	}
 	return nil, token, errors.New("gdrive store: unexpected auth retry exhaustion")
+}
+
+func isRetryableDriveStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func retryAfterDuration(header string, fallback time.Duration) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d > 15*time.Second {
+			return 15 * time.Second
+		}
+		return d
+	}
+	if fallback > 10*time.Second {
+		return 10 * time.Second
+	}
+	return fallback
 }
 
 func (s *APIStore) resolveFile(ctx context.Context, key string) (driveFile, error) {

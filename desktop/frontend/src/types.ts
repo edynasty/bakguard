@@ -465,6 +465,30 @@ export interface MigrateLocationResponse {
   auto_sync_remotes: string[];
 }
 
+export interface SyncItemProgress {
+  snapshot_id: string;
+  name: string;
+  source_path: string;
+  status: 'queued' | 'uploading' | 'done' | 'error';
+  progress: number;
+  bytes_sent?: number;
+  bytes_total?: number;
+  error?: string;
+}
+
+export interface SyncProgressSnapshot {
+  remote: string;
+  direction: string;
+  concurrency: number;
+  total: number;
+  completed: number;
+  failed: number;
+  bytes_sent: number;
+  bytes_total: number;
+  items?: Record<string, SyncItemProgress>;
+  updated_at?: string;
+}
+
 export interface DaemonStatus {
   installed: boolean;
   running: boolean;
@@ -477,6 +501,7 @@ export interface DaemonStatus {
   pull_index: boolean;
   syncing: boolean;
   active_task?: string;
+  progress?: SyncProgressSnapshot;
   started_at?: string;
   last_sync_at?: string;
   last_sync_ok: boolean;

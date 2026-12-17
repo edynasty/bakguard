@@ -16,7 +16,28 @@ import (
 	"time"
 
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/syncer"
 )
+
+type progressReporterKey struct{}
+
+// WithProgressReporter attaches a live sync progress callback to ctx.
+func WithProgressReporter(ctx context.Context, fn func(syncer.ProgressSnapshot)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressReporterKey{}, fn)
+}
+
+// ReportProgress forwards a progress snapshot to the reporter attached to ctx, if any.
+func ReportProgress(ctx context.Context, ps syncer.ProgressSnapshot) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(progressReporterKey{}).(func(syncer.ProgressSnapshot)); ok && fn != nil {
+		fn(ps)
+	}
+}
 
 // ServiceLabel is the canonical macOS LaunchAgent / systemd service identifier.
 const ServiceLabel = "com.edynasty.bakguard.daemon"
@@ -32,9 +53,10 @@ type Status struct {
 	LogPath         string    `json:"log_path"`
 	IntervalSeconds int       `json:"interval_seconds"`
 	PullIndex       bool      `json:"pull_index"`
-	Syncing         bool      `json:"syncing"`
-	ActiveTask      string    `json:"active_task,omitempty"`
-	StartedAt       time.Time `json:"started_at,omitempty"`
+	Syncing         bool                     `json:"syncing"`
+	ActiveTask      string                   `json:"active_task,omitempty"`
+	Progress        *syncer.ProgressSnapshot `json:"progress,omitempty"`
+	StartedAt       time.Time                `json:"started_at,omitempty"`
 	LastSyncAt      time.Time `json:"last_sync_at,omitempty"`
 	LastSyncOK      bool      `json:"last_sync_ok"`
 	LastSyncSummary string    `json:"last_sync_summary,omitempty"`
@@ -309,15 +331,20 @@ func (r *Runner) executeSync(ctx context.Context, remote string, pullIndex bool,
 	r.mu.Lock()
 	r.status.Syncing = true
 	r.status.ActiveTask = taskName
+	r.status.Progress = nil
 	r.mu.Unlock()
 
 	r.logger.Printf("task=%s remote=%q pull_index=%v started", taskName, remote, pullIndex)
-	summary, err := r.opts.SyncFn(ctx, remote, pullIndex)
+	syncCtx := WithProgressReporter(ctx, func(ps syncer.ProgressSnapshot) {
+		r.SetProgress(&ps)
+	})
+	summary, err := r.opts.SyncFn(syncCtx, remote, pullIndex)
 	finished := time.Now().UTC()
 
 	r.mu.Lock()
 	r.status.Syncing = false
 	r.status.ActiveTask = ""
+	r.status.Progress = nil
 	r.status.LastSyncAt = finished
 	if err != nil {
 		r.status.LastSyncOK = false
@@ -343,6 +370,7 @@ func (r *Runner) executeMigrate(ctx context.Context, rawReq json.RawMessage) {
 	r.mu.Lock()
 	r.status.Syncing = true
 	r.status.ActiveTask = "migrate"
+	r.status.Progress = nil
 	r.mu.Unlock()
 
 	r.logger.Printf("task=migrate started")
@@ -352,6 +380,7 @@ func (r *Runner) executeMigrate(ctx context.Context, rawReq json.RawMessage) {
 	r.mu.Lock()
 	r.status.Syncing = false
 	r.status.ActiveTask = ""
+	r.status.Progress = nil
 	r.status.LastSyncAt = finished
 	if err != nil {
 		r.status.LastSyncOK = false
@@ -366,9 +395,17 @@ func (r *Runner) executeMigrate(ctx context.Context, rawReq json.RawMessage) {
 	r.mu.Unlock()
 }
 
+// SetProgress updates (or clears when nil) the live sync progress snapshot reported by /v1/status.
+func (r *Runner) SetProgress(ps *syncer.ProgressSnapshot) {
+	r.mu.Lock()
+	r.status.Progress = ps.Clone()
+	r.mu.Unlock()
+}
+
 func (r *Runner) snapshotStatus() Status {
 	r.mu.RLock()
 	st := r.status
+	st.Progress = r.status.Progress.Clone()
 	r.mu.RUnlock()
 	st.Installed = IsServiceInstalled()
 	return st
