@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/cli"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -37,6 +38,7 @@ func main() {
 	if isCLISubcommandInvocation(os.Args) {
 		os.Exit(cli.Execute())
 	}
+	daemon.ConfigureSystemProxy()
 
 	previewHTTP := flag.String("preview-http", "", "run loopback HTTP preview server (e.g. 127.0.0.1:18422) instead of native window")
 	configPath := flag.String("config", "", "optional override path to BakGuard config.yaml")
@@ -52,12 +54,13 @@ func main() {
 	}
 
 	err := wails.Run(&options.App{
-		Title:            "BakGuard",
-		Width:            1200,
-		Height:           780,
-		MinWidth:         960,
-		MinHeight:        640,
-		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
+		Title:             "BakGuard",
+		Width:             1200,
+		Height:            780,
+		MinWidth:          960,
+		MinHeight:         640,
+		HideWindowOnClose: true,
+		BackgroundColour:  &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

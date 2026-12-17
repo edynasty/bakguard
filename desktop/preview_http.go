@@ -275,6 +275,36 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.ToggleAgentComponent(req)
+	case "GetDaemonStatus":
+		return app.GetDaemonStatus()
+	case "SetDaemonEnabled":
+		var req appservice.SetDaemonEnabledRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.SetDaemonEnabled(req)
+	case "UpdateDaemonConfig":
+		var req appservice.UpdateDaemonConfigRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.UpdateDaemonConfig(req)
+	case "TriggerDaemonSync":
+		var req struct {
+			Remote string `json:"remote"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.TriggerDaemonSync(req.Remote)
+	case "GetDaemonLogs":
+		var req struct {
+			Lines int `json:"lines"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.GetDaemonLogs(req.Lines)
 	default:
 		return nil, fmt.Errorf("unknown preview api method %q", method)
 	}

@@ -386,9 +386,18 @@ input, textarea, pre, code, .selectable {
 }
 
 .status-dot.ok { background: var(--green-bright); }
+.status-dot.syncing {
+  background: var(--accent);
+  animation: pulseDot 1.3s ease-in-out infinite;
+}
 .status-dot.warn { background: var(--amber-bright); }
 .status-dot.err { background: var(--red-bright); }
 .status-dot.muted { background: var(--text-tertiary); }
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
 
 .sidebar-conn-name {
   overflow: hidden;
@@ -477,6 +486,35 @@ input, textarea, pre, code, .selectable {
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+.toolbar-status-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: default;
+  transition: background 0.14s ease;
+}
+
+.toolbar-status-btn:hover {
+  background: var(--bg-hover);
+}
+
+.daemon-log-box {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 0.5px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .toolbar-right {

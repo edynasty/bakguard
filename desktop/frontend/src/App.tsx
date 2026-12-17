@@ -16,6 +16,7 @@ import type {
   CloudAdapterEnv,
   ConnectorTestResponse,
   ConnectorTypeSpec,
+  DaemonStatus,
   Locale,
   LocationQuota,
   NavTab,
@@ -69,6 +70,7 @@ export function App() {
   const [editConnectorName, setEditConnectorName] = useState('');
   const [testResults, setTestResults] = useState<Record<string, ConnectorTestResponse>>({});
   const [syncingAll, setSyncingAll] = useState(false);
+  const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPromptEvent | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -158,7 +160,7 @@ export function App() {
   const loadData = useCallback(
     async (options?: { skipQuotas?: boolean }) => {
       try {
-        const [ov, cat, env] = await Promise.all([
+        const [ov, cat, env, dSt] = await Promise.all([
           api.getOverview(),
           api.listConnectorCatalog(),
           api.detectCloudAdapters().catch(() => ({
@@ -169,10 +171,14 @@ export function App() {
             gdrive_builtin_oauth: false,
             onedrive_builtin_oauth: false,
           })),
+          api.getDaemonStatus().catch(() => null),
         ]);
         setOverview(ov);
         setCatalog(cat || []);
         setCloudEnv(env);
+        if (dSt) {
+          setDaemonStatus(dSt);
+        }
         lastSoftRefreshRef.current = Date.now();
         if (ov.initialized && !options?.skipQuotas) {
           void loadQuotas();
@@ -216,6 +222,23 @@ export function App() {
     }
   }, [activeTab, loadData]);
 
+  // Poll gently while the background daemon is actively syncing so status & counts update live.
+  useEffect(() => {
+    if (!daemonStatus?.running || !daemonStatus.syncing) return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await api.getDaemonStatus();
+        setDaemonStatus(next);
+        if (!next.syncing) {
+          void loadData({ skipQuotas: true });
+        }
+      } catch {
+        // Ignore transient IPC read errors.
+      }
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [daemonStatus?.running, daemonStatus?.syncing, loadData]);
+
   const handleTotalCountSync = useCallback(
     (count: number) => {
       setOverview((prev) => {
@@ -248,6 +271,19 @@ export function App() {
   };
 
   const handleSyncAllPush = async () => {
+    if (daemonStatus?.running) {
+      setSyncingAll(true);
+      try {
+        const next = await api.triggerDaemonSync('');
+        setDaemonStatus({ ...next, syncing: true });
+        notify(t(locale, 'daemonTriggeredMsg'));
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setSyncingAll(false);
+      }
+      return;
+    }
     setSyncingAll(true);
     try {
       const res = await api.syncConnector({ direction: 'push' });
@@ -360,10 +396,22 @@ export function App() {
           <div className="toolbar-title-group">
             <span className="toolbar-title">{tabTitles[activeTab]}</span>
             {overview && (
-              <span className="toolbar-status">
-                <span className="status-dot ok" />
-                {t(locale, 'vaultHealthy')}
-              </span>
+              <button
+                type="button"
+                className="toolbar-status toolbar-status-btn no-drag"
+                onClick={() => setActiveTab('settings')}
+              >
+                <span
+                  className={`status-dot ${
+                    daemonStatus?.running && daemonStatus.syncing ? 'syncing' : 'ok'
+                  }`}
+                />
+                {daemonStatus?.running
+                  ? daemonStatus.syncing
+                    ? t(locale, 'daemonToolbarSyncing')
+                    : t(locale, 'daemonToolbarActive')
+                  : t(locale, 'vaultHealthy')}
+              </button>
             )}
           </div>
 
@@ -431,7 +479,7 @@ export function App() {
             overview={overview}
             quotas={quotas}
             testResults={testResults}
-            syncingAll={syncingAll}
+            syncingAll={syncingAll || Boolean(daemonStatus?.running && daemonStatus.syncing)}
             onAddLocation={openAddLocation}
             onOpenAgents={() => setActiveTab('agents')}
             onOpenMigrateTransfer={() => openMigration('transfer', 'local')}
@@ -521,6 +569,8 @@ export function App() {
             theme={theme}
             onThemeChange={setTheme}
             overview={overview}
+            daemonStatus={daemonStatus}
+            onDaemonStatusChange={setDaemonStatus}
             onChanged={handleRefreshAll}
             onOpenRelocate={() => openMigration('relocate', 'local')}
             onNotify={notify}

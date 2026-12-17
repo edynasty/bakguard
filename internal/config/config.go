@@ -13,6 +13,10 @@ const (
 	DefaultRetentionClass = "working"
 	// DefaultMaxFileSize is the 1 GiB soft safety cap per file.
 	DefaultMaxFileSize int64 = 1 << 30
+	// DefaultDaemonIntervalSeconds is the default background sync interval (5 minutes).
+	DefaultDaemonIntervalSeconds = 300
+	// MinDaemonIntervalSeconds prevents overly aggressive background polling.
+	MinDaemonIntervalSeconds = 30
 )
 
 // Config represents the persisted bakguard configuration file.
@@ -20,8 +24,34 @@ type Config struct {
 	Version      int            `yaml:"version"`
 	Local        LocalConfig    `yaml:"local"`
 	Defaults     DefaultsConfig `yaml:"defaults"`
+	Daemon       DaemonConfig   `yaml:"daemon,omitempty"`
 	RoutingRules []RoutingRule  `yaml:"routing_rules,omitempty"`
 	Remotes      []RemoteConfig `yaml:"remotes,omitempty"`
+}
+
+// DaemonConfig configures the optional background sync daemon (LaunchAgent / systemd).
+type DaemonConfig struct {
+	IntervalSeconds int   `yaml:"interval_seconds,omitempty" json:"interval_seconds"`
+	PullIndex       *bool `yaml:"pull_index,omitempty" json:"pull_index,omitempty"`
+}
+
+// EffectiveDaemonIntervalSeconds returns the normalized background sync interval in seconds.
+func (c *Config) EffectiveDaemonIntervalSeconds() int {
+	if c == nil || c.Daemon.IntervalSeconds <= 0 {
+		return DefaultDaemonIntervalSeconds
+	}
+	if c.Daemon.IntervalSeconds < MinDaemonIntervalSeconds {
+		return MinDaemonIntervalSeconds
+	}
+	return c.Daemon.IntervalSeconds
+}
+
+// EffectiveDaemonPullIndex reports whether the background daemon should also pull remote-only indexes.
+func (c *Config) EffectiveDaemonPullIndex() bool {
+	if c == nil || c.Daemon.PullIndex == nil {
+		return true
+	}
+	return *c.Daemon.PullIndex
 }
 
 // LocalConfig configures the local CAS vault.

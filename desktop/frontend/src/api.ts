@@ -9,6 +9,8 @@ import type {
   ConnectorTestResponse,
   ConnectorTypeSpec,
   ConnectorView,
+  DaemonLogsResponse,
+  DaemonStatus,
   DiffResult,
   HarnessResult,
   ListSnapshotsResponse,
@@ -166,6 +168,16 @@ export const api = {
     invoke<{ results: HarnessResult[] }>('UninstallAgentAssets', [req], req),
   toggleAgentComponent: (req: { harness: string; component: 'rule' | 'skill' | 'hook'; install: boolean }) =>
     invoke<HarnessResult>('ToggleAgentComponent', [req], req),
+
+  getDaemonStatus: () => invoke<DaemonStatus>('GetDaemonStatus', []),
+  setDaemonEnabled: (req: { enabled: boolean; interval_seconds?: number; pull_index?: boolean }) =>
+    invoke<DaemonStatus>('SetDaemonEnabled', [req], req),
+  updateDaemonConfig: (req: { interval_seconds?: number; pull_index?: boolean }) =>
+    invoke<DaemonStatus>('UpdateDaemonConfig', [req], req),
+  triggerDaemonSync: (remote = '') =>
+    invoke<DaemonStatus>('TriggerDaemonSync', [remote], { remote }),
+  getDaemonLogs: (lines = 80) =>
+    invoke<DaemonLogsResponse>('GetDaemonLogs', [lines], { lines }),
 
   pickFile: async (title: string): Promise<string> => {
     const wails = getWailsApp();

@@ -14,6 +14,7 @@ import (
 	"github.com/edynasty/bakguard/internal/agentkit"
 	"github.com/edynasty/bakguard/internal/appservice"
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -256,6 +257,31 @@ func (a *App) UninstallAgentAssets(req appservice.UninstallAgentRequest) (*agent
 // ToggleAgentComponent installs or uninstalls a single asset ("rule", "skill", or "hook") for one harness.
 func (a *App) ToggleAgentComponent(req appservice.ToggleAgentComponentRequest) (*agentkit.HarnessResult, error) {
 	return a.svc.ToggleAgentComponent(req)
+}
+
+// GetDaemonStatus reports OS login service registration and live background sync daemon status.
+func (a *App) GetDaemonStatus() (*daemon.Status, error) {
+	return a.svc.GetDaemonStatus(a.callCtx())
+}
+
+// SetDaemonEnabled installs/starts or stops/uninstalls the background sync daemon.
+func (a *App) SetDaemonEnabled(req appservice.SetDaemonEnabledRequest) (*daemon.Status, error) {
+	return a.svc.SetDaemonEnabled(a.callCtx(), req)
+}
+
+// UpdateDaemonConfig updates daemon sync interval / pull_index settings and reloads the live daemon.
+func (a *App) UpdateDaemonConfig(req appservice.UpdateDaemonConfigRequest) (*daemon.Status, error) {
+	return a.svc.UpdateDaemonConfig(a.callCtx(), req)
+}
+
+// TriggerDaemonSync asks the background daemon to start an immediate sync pass.
+func (a *App) TriggerDaemonSync(remote string) (*daemon.Status, error) {
+	return a.svc.TriggerDaemonSync(a.callCtx(), remote, false)
+}
+
+// GetDaemonLogs returns recent lines from the background sync daemon log file.
+func (a *App) GetDaemonLogs(lines int) (*appservice.DaemonLogsResponse, error) {
+	return a.svc.GetDaemonLogs(lines)
 }
 
 // PickFile opens a native OS file picker dialog and returns the selected path.

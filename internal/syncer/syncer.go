@@ -105,9 +105,38 @@ func Push(
 	}
 	pushedBlobs := make(map[string]struct{})
 
+	// Fast-path for bulk sync: list remote manifests once in a single batched call.
+	// In BakGuard CAS, manifests are written strictly AFTER all blobs succeed, so an
+	// existing remote manifest proves the snapshot is already present on remote.
+	var remoteManifestSet map[string]struct{}
+	if len(opts.SnapshotIDs) == 0 && len(manifests) > 0 {
+		if rKeys, listErr := remoteRepo.ListManifestKeys(ctx); listErr == nil {
+			remoteManifestSet = make(map[string]struct{}, len(rKeys))
+			for _, rk := range rKeys {
+				remoteManifestSet[rk.Key] = struct{}{}
+			}
+		}
+	}
+
 	for _, m := range manifests {
 		if err := ctx.Err(); err != nil {
 			return report, err
+		}
+
+		mk, err := cas.ManifestKey(m.HostID, m.SnapshotID)
+		if err != nil {
+			return report, err
+		}
+		if remoteManifestSet != nil {
+			if _, exists := remoteManifestSet[mk]; exists {
+				report.ManifestsSkipped = append(report.ManifestsSkipped, m.SnapshotID)
+				if cat != nil && remoteName != "" {
+					if err := cat.MarkRemote(m.SnapshotID, remoteName, now); err != nil && !errors.Is(err, catalog.ErrNotFound) {
+						return report, fmt.Errorf("syncer push mark remote %s: %w", m.SnapshotID, err)
+					}
+				}
+				continue
+			}
 		}
 
 		for _, entry := range m.Entries {
@@ -136,10 +165,6 @@ func Push(
 			report.BytesTransferred += entry.Size
 		}
 
-		mk, err := cas.ManifestKey(m.HostID, m.SnapshotID)
-		if err != nil {
-			return report, err
-		}
 		_, statErr := remoteRepo.Store().Stat(ctx, mk)
 		switch {
 		case statErr == nil:
@@ -195,15 +220,64 @@ func Pull(
 		now = time.Now().UTC()
 	}
 
-	manifests, err := loadSelectedManifests(ctx, remoteRepo, opts.SnapshotIDs)
-	if err != nil {
-		return nil, fmt.Errorf("syncer pull: %w", err)
-	}
-
 	report := &SyncReport{
 		RemoteName: remoteName,
 		Direction:  "pull",
 		IndexOnly:  opts.IndexOnly,
+	}
+
+	// Fast-path for bulk IndexOnly pulls: list remote manifest keys once and only download
+	// manifest JSON for snapshot IDs that are not yet indexed in the local SQLite catalog.
+	if opts.IndexOnly && len(opts.SnapshotIDs) == 0 {
+		mKeys, listErr := remoteRepo.ListManifestKeys(ctx)
+		if listErr != nil {
+			return nil, fmt.Errorf("syncer pull: list manifests: %w", listErr)
+		}
+		slices.SortFunc(mKeys, func(a, b store.ObjectInfo) int {
+			return strings.Compare(a.Key, b.Key)
+		})
+		for _, mk := range mKeys {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+			snapID := strings.TrimSuffix(path.Base(mk.Key), ".json")
+			_, _, prevRemotes, getErr := cat.GetSnapshot(snapID)
+			switch {
+			case getErr == nil:
+				report.ManifestsSkipped = append(report.ManifestsSkipped, snapID)
+				if remoteName != "" && !slices.Contains(prevRemotes, remoteName) {
+					if err := cat.MarkRemote(snapID, remoteName, now); err != nil {
+						return report, fmt.Errorf("syncer pull mark remote %s: %w", snapID, err)
+					}
+				}
+			case errors.Is(getErr, catalog.ErrNotFound):
+				m, err := remoteRepo.GetManifestByKey(ctx, mk.Key)
+				if err != nil {
+					return report, fmt.Errorf("syncer pull read manifest %s: %w", mk.Key, err)
+				}
+				hasLocal, err := allBlobsLocal(ctx, localRepo, m)
+				if err != nil {
+					return report, fmt.Errorf("syncer pull index %s: %w", m.SnapshotID, err)
+				}
+				if err := cat.UpsertSnapshot(m, hasLocal); err != nil {
+					return report, fmt.Errorf("syncer pull insert index %s: %w", m.SnapshotID, err)
+				}
+				report.ManifestsSynced = append(report.ManifestsSynced, m.SnapshotID)
+				if remoteName != "" {
+					if err := cat.MarkRemote(m.SnapshotID, remoteName, now); err != nil {
+						return report, fmt.Errorf("syncer pull mark remote %s: %w", m.SnapshotID, err)
+					}
+				}
+			default:
+				return report, fmt.Errorf("syncer pull lookup index %s: %w", snapID, getErr)
+			}
+		}
+		return report, nil
+	}
+
+	manifests, err := loadSelectedManifests(ctx, remoteRepo, opts.SnapshotIDs)
+	if err != nil {
+		return nil, fmt.Errorf("syncer pull: %w", err)
 	}
 
 	if opts.IndexOnly {

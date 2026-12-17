@@ -464,3 +464,28 @@ export interface MigrateLocationResponse {
   bytes_transferred: number;
   auto_sync_remotes: string[];
 }
+
+export interface DaemonStatus {
+  installed: boolean;
+  running: boolean;
+  pid?: number;
+  binary_path?: string;
+  service_path?: string;
+  socket_path: string;
+  log_path: string;
+  interval_seconds: number;
+  pull_index: boolean;
+  syncing: boolean;
+  active_task?: string;
+  started_at?: string;
+  last_sync_at?: string;
+  last_sync_ok: boolean;
+  last_sync_summary?: string;
+  last_error?: string;
+  next_sync_at?: string;
+}
+
+export interface DaemonLogsResponse {
+  log_path: string;
+  content: string;
+}
