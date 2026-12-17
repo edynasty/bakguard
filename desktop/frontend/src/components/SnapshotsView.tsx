@@ -6,6 +6,8 @@ import {
   formatDateTime,
   formatRelativeTime,
   retentionLabel,
+  retentionShortLabel,
+  shortenHomePath,
   t,
 } from '../i18n';
 import type {
@@ -32,11 +34,37 @@ interface Props {
   onSelectID: (id: string) => void;
   refreshToken: number;
   onChanged: () => void;
+  onTotalCountSync?: (count: number) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type FilterKind = 'all' | 'milestone' | 'working' | 'ephemeral' | 'archive' | 'sensitive' | 'remote';
+type RetentionFilter = 'all' | 'milestone' | 'working' | 'ephemeral' | 'archive';
 type DetailTab = 'details' | 'diff' | 'files';
+
+function extractLegacyName(tags?: string[]): string {
+  if (!tags) return '';
+  const found = tags.find((tag) => tag.startsWith('legacy:'));
+  return found ? found.slice('legacy:'.length) : '';
+}
+
+function parentDirShort(p: string): string {
+  const short = shortenHomePath(p);
+  const idx = short.lastIndexOf('/');
+  return idx > 0 ? short.slice(0, idx) : short;
+}
+
+function formatRowSubtitle(item: SnapshotSummary): string {
+  const legacy = extractLegacyName(item.tags);
+  if (legacy) {
+    return `${legacy} · ${parentDirShort(item.source_path)}`;
+  }
+  return shortenHomePath(item.source_path);
+}
+
+function cleanReasonText(reason?: string): string {
+  if (!reason) return '';
+  return reason.replace(/\s*\(adopted from [^)]+\)\s*$/i, '').trim() || reason;
+}
 
 export function SnapshotsView({
   locale,
@@ -45,9 +73,12 @@ export function SnapshotsView({
   onSelectID,
   refreshToken,
   onChanged,
+  onTotalCountSync,
   onNotify,
 }: Props) {
-  const [filter, setFilter] = useState<FilterKind>('all');
+  const [retentionFilter, setRetentionFilter] = useState<RetentionFilter>('all');
+  const [onlySensitive, setOnlySensitive] = useState(false);
+  const [onlyRemote, setOnlyRemote] = useState(false);
   const [items, setItems] = useState<SnapshotSummary[]>([]);
   const [loadingList, setLoadingList] = useState(false);
 
@@ -75,15 +106,16 @@ export function SnapshotsView({
     const load = async () => {
       setLoadingList(true);
       try {
-        const cls =
-          filter === 'milestone' || filter === 'working' || filter === 'ephemeral' || filter === 'archive'
-            ? filter
-            : '';
-        const res = await api.listSnapshots({ q: searchQuery, class: cls, limit: 200 });
+        const cls = retentionFilter === 'all' ? '' : retentionFilter;
+        const res = await api.listSnapshots({ q: searchQuery, class: cls, limit: 500 });
         if (!active) return;
-        let list = res.snapshots || [];
-        if (filter === 'sensitive') list = list.filter((s) => s.sensitive);
-        if (filter === 'remote') list = list.filter((s) => !s.has_local_blobs);
+        const rawList = res.snapshots || [];
+        if (retentionFilter === 'all' && !searchQuery.trim() && onTotalCountSync) {
+          onTotalCountSync(res.count ?? rawList.length);
+        }
+        let list = rawList;
+        if (onlySensitive) list = list.filter((s) => s.sensitive);
+        if (onlyRemote) list = list.filter((s) => !s.has_local_blobs);
         setItems(list);
         const curID = selectedIDRef.current;
         if (list.length > 0 && (!curID || !list.some((s) => s.snapshot_id === curID))) {
@@ -101,7 +133,31 @@ export function SnapshotsView({
     return () => {
       active = false;
     };
-  }, [searchQuery, filter, refreshToken, onNotify, onSelectID]);
+  }, [searchQuery, retentionFilter, onlySensitive, onlyRemote, refreshToken, onNotify, onSelectID, onTotalCountSync]);
+
+  // Arrow-key navigation inside the backups list (native macOS list behavior)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (items.length === 0) return;
+      e.preventDefault();
+      const idx = items.findIndex((s) => s.snapshot_id === selectedIDRef.current);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? Math.min(items.length - 1, idx < 0 ? 0 : idx + 1)
+          : Math.max(0, idx < 0 ? 0 : idx - 1);
+      if (items[nextIdx] && items[nextIdx].snapshot_id !== selectedIDRef.current) {
+        onSelectID(items[nextIdx].snapshot_id);
+        setDetailTab('details');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [items, onSelectID]);
 
   useEffect(() => {
     if (!selectedID) {
@@ -201,17 +257,17 @@ export function SnapshotsView({
     }
   };
 
-  const filters: { id: FilterKind; label: string }[] = [
+  const retentionTabs: { id: RetentionFilter; label: string }[] = [
     { id: 'all', label: t(locale, 'filterAll') },
     { id: 'milestone', label: t(locale, 'filterMilestone') },
     { id: 'working', label: t(locale, 'filterWorking') },
     { id: 'ephemeral', label: t(locale, 'filterEphemeral') },
     { id: 'archive', label: t(locale, 'filterArchive') },
-    { id: 'sensitive', label: t(locale, 'filterSensitive') },
-    { id: 'remote', label: t(locale, 'filterRemoteOnly') },
   ];
 
   const m = detail?.manifest;
+  const legacyFileName = m ? extractLegacyName(m.tags) : '';
+  const visibleTags = (m?.tags || []).filter((tag) => !tag.startsWith('legacy:'));
 
   return (
     <div className="content-fill">
@@ -219,16 +275,40 @@ export function SnapshotsView({
         {/* Left List */}
         <div className="snapshots-list-pane">
           <div className="filter-bar">
-            {filters.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={`filter-chip ${filter === f.id ? 'active' : ''}`}
-                onClick={() => setFilter(f.id)}
-              >
-                {f.label}
-              </button>
-            ))}
+            <div className="filter-bar-primary">
+              {retentionTabs.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`filter-chip ${retentionFilter === f.id ? 'active' : ''}`}
+                  onClick={() => setRetentionFilter(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="filter-bar-secondary">
+              <div className="filter-toggles">
+                <button
+                  type="button"
+                  className={`filter-toggle ${onlySensitive ? 'active purple' : ''}`}
+                  onClick={() => setOnlySensitive((v) => !v)}
+                >
+                  <LockIcon size={10} />
+                  {t(locale, 'filterSensitive')}
+                </button>
+                <button
+                  type="button"
+                  className={`filter-toggle ${onlyRemote ? 'active amber' : ''}`}
+                  onClick={() => setOnlyRemote((v) => !v)}
+                >
+                  {t(locale, 'filterRemoteOnly')}
+                </button>
+              </div>
+              <span className="filter-count tabular">
+                {t(locale, 'recordsTotalCount', { count: items.length })}
+              </span>
+            </div>
           </div>
 
           <div className="snapshots-list-scroll">
@@ -256,16 +336,24 @@ export function SnapshotsView({
                     <span className="snap-row-name">{basename(item.source_path)}</span>
                     <span className="snap-row-time">{formatRelativeTime(item.created_at, locale)}</span>
                   </div>
-                  <div className="snap-row-reason">{item.reason || item.source_path}</div>
-                  <div className="snap-row-meta">
-                    <span className="pill">{retentionLabel(item.retention_class, locale)}</span>
-                    <span className="pill tabular">{formatBytes(item.total_size)}</span>
-                    {item.sensitive && (
-                      <span className="pill pill-purple">{t(locale, 'sensitiveBadge')}</span>
-                    )}
-                    {!item.has_local_blobs && (
-                      <span className="pill pill-amber">{t(locale, 'remoteOnlyBadge')}</span>
-                    )}
+                  <div className="snap-row-sub" title={item.source_path}>
+                    {formatRowSubtitle(item)}
+                  </div>
+                  <div className="snap-row-footer">
+                    <span className="snap-meta-text tabular">
+                      {retentionShortLabel(item.retention_class, locale)} · {formatBytes(item.total_size)}
+                    </span>
+                    <div className="snap-row-badges">
+                      {item.sensitive && (
+                        <span className="snap-tag purple" title={t(locale, 'sensitiveBadge')}>
+                          <LockIcon size={9} />
+                          {t(locale, 'filterSensitive')}
+                        </span>
+                      )}
+                      {!item.has_local_blobs && (
+                        <span className="snap-tag amber">{t(locale, 'remoteOnlyBadge')}</span>
+                      )}
+                    </div>
                   </div>
                 </button>
               ))
@@ -282,15 +370,13 @@ export function SnapshotsView({
           ) : (
             <>
               <div className="inspector-header">
-                <div style={{ minWidth: 0 }}>
+                <div className="inspector-heading">
                   <div className="inspector-title">{basename(m.source_path)}</div>
-                  <div className="inspector-path selectable">{m.source_path}</div>
+                  <div className="inspector-path selectable" title={m.source_path}>
+                    {shortenHomePath(m.source_path)}
+                  </div>
                 </div>
                 <div className="inspector-actions">
-                  <button type="button" className="btn btn-sm" onClick={handleCopyID}>
-                    <CopyIcon size={13} />
-                    {copied ? t(locale, 'copied') : t(locale, 'copyID')}
-                  </button>
                   {isWailsRuntime() && (
                     <button
                       type="button"
@@ -318,6 +404,8 @@ export function SnapshotsView({
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    title={t(locale, 'delete')}
+                    aria-label={t(locale, 'delete')}
                     onClick={() => setShowDeleteConfirm(true)}
                   >
                     <TrashIcon size={13} />
@@ -350,41 +438,60 @@ export function SnapshotsView({
                   </button>
                 </div>
 
-                <span className="mono" style={{ color: 'var(--text-tertiary)' }}>
-                  {m.snapshot_id}
-                </span>
+                <button
+                  type="button"
+                  className="id-chip mono"
+                  title={`${t(locale, 'copyID')}: ${m.snapshot_id}`}
+                  onClick={handleCopyID}
+                >
+                  <CopyIcon size={11} />
+                  <span>{copied ? t(locale, 'copied') : m.snapshot_id.slice(0, 12) + '…'}</span>
+                </button>
               </div>
 
               <div className="inspector-body">
                 {detailTab === 'details' && (
-                  <div className="inset-group">
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldReason')}</span>
-                      <span className="inset-row-title">{m.reason || '—'}</span>
+                  <div className="detail-kv-list">
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldSourcePath')}</span>
+                      <span className="detail-kv-value mono selectable">{m.source_path}</span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldCreatedAt')}</span>
-                      <span className="inset-row-title tabular">{formatDateTime(m.created_at, locale)}</span>
+                    {legacyFileName && (
+                      <div className="detail-kv-row">
+                        <span className="detail-kv-label">{t(locale, 'fieldLegacyFile')}</span>
+                        <span className="detail-kv-value mono selectable">{legacyFileName}</span>
+                      </div>
+                    )}
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldReason')}</span>
+                      <span className="detail-kv-value selectable">{cleanReasonText(m.reason) || '—'}</span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldRetention')}</span>
-                      <span className="pill pill-accent">{retentionLabel(m.retention_class, locale)}</span>
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldCreatedAt')}</span>
+                      <span className="detail-kv-value tabular">{formatDateTime(m.created_at, locale)}</span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldActor')}</span>
-                      <span className="inset-row-title">
-                        {m.actor || 'human'} {m.origin && m.origin !== m.actor ? `(${m.origin})` : ''}
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldRetention')}</span>
+                      <div className="detail-kv-value">
+                        <span className="pill pill-accent">{retentionLabel(m.retention_class, locale)}</span>
+                      </div>
+                    </div>
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldActor')}</span>
+                      <span className="detail-kv-value">
+                        {m.actor || 'human'}
+                        {m.origin && m.origin !== m.actor ? ` · ${m.origin}` : ''}
                       </span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldHost')}</span>
-                      <span className="mono">
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldHost')}</span>
+                      <span className="detail-kv-value mono">
                         {m.hostname || m.host_id} ({m.os})
                       </span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldGit')}</span>
-                      <span className="mono">
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldGit')}</span>
+                      <span className="detail-kv-value mono">
                         {m.git?.is_repo
                           ? `${m.git.branch || 'HEAD'} · ${(m.git.commit || '').slice(0, 8)} ${
                               m.git.dirty ? '(dirty)' : '(clean)'
@@ -392,9 +499,9 @@ export function SnapshotsView({
                           : t(locale, 'gitUntracked')}
                       </span>
                     </div>
-                    <div className="inset-row">
-                      <span className="inset-row-desc">{t(locale, 'fieldStorage')}</span>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <div className="detail-kv-row">
+                      <span className="detail-kv-label">{t(locale, 'fieldStorage')}</span>
+                      <div className="detail-kv-badges">
                         <span className={`pill ${detail.has_local_blobs ? 'pill-green' : 'pill-amber'}`}>
                           {detail.has_local_blobs ? t(locale, 'localStored') : t(locale, 'remoteOnlyBadge')}
                         </span>
@@ -411,11 +518,11 @@ export function SnapshotsView({
                         ))}
                       </div>
                     </div>
-                    {m.tags && m.tags.length > 0 && (
-                      <div className="inset-row">
-                        <span className="inset-row-desc">{t(locale, 'fieldTags')}</span>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          {m.tags.map((tag) => (
+                    {visibleTags.length > 0 && (
+                      <div className="detail-kv-row">
+                        <span className="detail-kv-label">{t(locale, 'fieldTags')}</span>
+                        <div className="detail-kv-badges">
+                          {visibleTags.map((tag) => (
                             <span key={tag} className="pill">
                               #{tag}
                             </span>

@@ -105,13 +105,25 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // Global keyboard shortcuts (Cmd+K search)
+  // Global macOS keyboard shortcuts (⌘K / ⌘F search, ⌘, settings, ⌘R refresh, ⌘N new backup)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k' || key === 'f') {
         e.preventDefault();
         setActiveTab('records');
         window.setTimeout(() => searchRef.current?.focus(), 20);
+      } else if (key === ',') {
+        e.preventDefault();
+        setActiveTab('settings');
+      } else if (key === 'r') {
+        e.preventDefault();
+        setRefreshToken((n) => n + 1);
+      } else if (key === 'n') {
+        e.preventDefault();
+        setNewBackupPickMode(null);
+        setNewBackupOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -141,36 +153,84 @@ export function App() {
     }
   }, []);
 
-  const loadData = useCallback(async () => {
-    try {
-      const [ov, cat, env] = await Promise.all([
-        api.getOverview(),
-        api.listConnectorCatalog(),
-        api.detectCloudAdapters().catch(() => ({
-          icloud_available: false,
-          rclone_installed: false,
-          rclone_remotes: [],
-          brew_available: false,
-          gdrive_builtin_oauth: false,
-          onedrive_builtin_oauth: false,
-        })),
-      ]);
-      setOverview(ov);
-      setCatalog(cat || []);
-      setCloudEnv(env);
-      if (ov.initialized) {
-        void loadQuotas();
+  const lastSoftRefreshRef = useRef(0);
+
+  const loadData = useCallback(
+    async (options?: { skipQuotas?: boolean }) => {
+      try {
+        const [ov, cat, env] = await Promise.all([
+          api.getOverview(),
+          api.listConnectorCatalog(),
+          api.detectCloudAdapters().catch(() => ({
+            icloud_available: false,
+            rclone_installed: false,
+            rclone_remotes: [],
+            brew_available: false,
+            gdrive_builtin_oauth: false,
+            onedrive_builtin_oauth: false,
+          })),
+        ]);
+        setOverview(ov);
+        setCatalog(cat || []);
+        setCloudEnv(env);
+        lastSoftRefreshRef.current = Date.now();
+        if (ov.initialized && !options?.skipQuotas) {
+          void loadQuotas();
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setLoading(false);
-    }
-  }, [notify, loadQuotas]);
+    },
+    [notify, loadQuotas],
+  );
 
   useEffect(() => {
     void loadData();
   }, [loadData, refreshToken]);
+
+  // Keep sidebar & overview counts live when switching tabs or refocusing the window
+  // (e.g. after CLI or an AI Agent creates/migrates backups in the background).
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (Date.now() - lastSoftRefreshRef.current < 1500) return;
+      void loadData({ skipQuotas: true });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshIfStale();
+      }
+    };
+    window.addEventListener('focus', refreshIfStale);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refreshIfStale);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [loadData]);
+
+  useEffect(() => {
+    if (Date.now() - lastSoftRefreshRef.current >= 1000) {
+      void loadData({ skipQuotas: true });
+    }
+  }, [activeTab, loadData]);
+
+  const handleTotalCountSync = useCallback(
+    (count: number) => {
+      setOverview((prev) => {
+        if (!prev || prev.stats.snapshot_count === count) return prev;
+        return {
+          ...prev,
+          stats: {
+            ...prev.stats,
+            snapshot_count: count,
+          },
+        };
+      });
+    },
+    [],
+  );
 
   const handleRefreshAll = () => {
     setRefreshToken((n) => n + 1);
@@ -268,8 +328,9 @@ export function App() {
 
   const harnesses = overview?.agent_harnesses || [];
   const detectedHarnesses = harnesses.filter((h) => h.detected);
-  const readyAgentsCount = harnesses.filter((h) => h.rule_installed && h.skill_installed).length;
-  const sidebarAgentTotal = detectedHarnesses.length || harnesses.length;
+  const agentPool = detectedHarnesses.length > 0 ? detectedHarnesses : harnesses;
+  const readyAgentsCount = agentPool.filter((h) => h.rule_installed && h.skill_installed).length;
+  const sidebarAgentTotal = agentPool.length;
 
   return (
     <div className="app-shell">
@@ -299,7 +360,8 @@ export function App() {
           <div className="toolbar-title-group">
             <span className="toolbar-title">{tabTitles[activeTab]}</span>
             {overview && (
-              <span className="pill pill-green" style={{ fontSize: 10.5 }}>
+              <span className="toolbar-status">
+                <span className="status-dot ok" />
                 {t(locale, 'vaultHealthy')}
               </span>
             )}
@@ -447,6 +509,7 @@ export function App() {
             onSelectID={setSelectedSnapshotID}
             refreshToken={refreshToken}
             onChanged={handleRefreshAll}
+            onTotalCountSync={handleTotalCountSync}
             onNotify={notify}
           />
         )}

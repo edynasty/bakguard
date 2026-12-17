@@ -138,7 +138,7 @@ export function Sidebar({
             <span className="status-dot ok" />
             <HardDriveIcon size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
             <span className="sidebar-conn-name">{t(locale, 'sidebarLocalLocation')}</span>
-            <span className="sidebar-conn-type">LOCAL</span>
+            <span className="sidebar-conn-type">{locale === 'zh-CN' ? '本机' : 'LOCAL'}</span>
           </button>
 
           {connectors.length === 0 ? (

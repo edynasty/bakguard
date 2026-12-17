@@ -66,12 +66,10 @@ export function OverviewView({
     routing_rules = [],
   } = overview;
   const detectedAgents = agent_harnesses.filter((h) => h.detected);
-  const readyAgents = agent_harnesses.filter((h) => h.rule_installed && h.skill_installed);
-  const visibleAgents = (detectedAgents.length > 0 ? detectedAgents : agent_harnesses).slice(0, 6);
-  const extraAgentsCount = Math.max(
-    0,
-    (detectedAgents.length > 0 ? detectedAgents.length : agent_harnesses.length) - visibleAgents.length,
-  );
+  const agentPool = detectedAgents.length > 0 ? detectedAgents : agent_harnesses;
+  const readyAgents = agentPool.filter((h) => h.rule_installed && h.skill_installed);
+  const visibleAgents = agentPool.slice(0, 6);
+  const extraAgentsCount = Math.max(0, agentPool.length - visibleAgents.length);
 
   const primaryTarget = overview.primary_target || 'local';
   const primaryConn =

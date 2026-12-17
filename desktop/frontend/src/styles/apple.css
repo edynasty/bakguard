@@ -271,7 +271,7 @@ input, textarea, pre, code, .selectable {
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -340,7 +340,7 @@ input, textarea, pre, code, .selectable {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: default;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -369,7 +369,7 @@ input, textarea, pre, code, .selectable {
   color: var(--text-primary);
   font-family: inherit;
   font-size: 12.5px;
-  cursor: pointer;
+  cursor: default;
   text-align: left;
   transition: background 120ms ease;
 }
@@ -442,7 +442,7 @@ input, textarea, pre, code, .selectable {
 }
 
 .toolbar {
-  height: 54px;
+  height: 52px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -466,6 +466,16 @@ input, textarea, pre, code, .selectable {
   font-size: 15.5px;
   font-weight: 600;
   letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.toolbar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
@@ -555,7 +565,7 @@ input, textarea, pre, code, .selectable {
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
   box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.06);
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease, opacity 120ms ease;
@@ -661,7 +671,7 @@ input, textarea, pre, code, .selectable {
   font-weight: 500;
   padding: 4px 10px;
   border-radius: 6px;
-  cursor: pointer;
+  cursor: default;
   transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
   white-space: nowrap;
 }
@@ -894,7 +904,7 @@ input, textarea, pre, code, .selectable {
 /* Snapshots Master-Detail */
 .snapshots-layout {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: 332px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -910,24 +920,42 @@ input, textarea, pre, code, .selectable {
 
 .filter-bar {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding: 10px 12px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 9px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
+.filter-bar-primary {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.filter-bar-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .filter-chip {
   border: none;
-  border-radius: 999px;
-  padding: 4px 10px;
+  border-radius: 7px;
+  padding: 4px 9px;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   background: transparent;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -942,29 +970,69 @@ input, textarea, pre, code, .selectable {
   color: #ffffff;
 }
 
+.filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.filter-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-toggle.active.purple {
+  background: var(--purple-soft);
+  border-color: transparent;
+  color: var(--purple);
+}
+
+.filter-toggle.active.amber {
+  background: var(--amber-soft);
+  border-color: transparent;
+  color: var(--amber);
+}
+
+.filter-count {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
 .snapshots-list-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 8px;
+  padding: 7px 8px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .snap-row {
   width: 100%;
   border: none;
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 9px;
+  padding: 9px 11px;
   background: transparent;
   color: var(--text-primary);
   text-align: left;
   font-family: inherit;
-  cursor: pointer;
+  cursor: default;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  transition: background 110ms ease;
+  gap: 3px;
+  transition: background 100ms ease;
 }
 
 .snap-row:hover {
@@ -985,6 +1053,7 @@ input, textarea, pre, code, .selectable {
 .snap-row-name {
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -997,20 +1066,54 @@ input, textarea, pre, code, .selectable {
   font-variant-numeric: tabular-nums;
 }
 
-.snap-row-reason {
-  font-size: 12px;
+.snap-row-sub {
+  font-size: 11.5px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.snap-row-meta {
+.snap-row-footer {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 2px;
+}
+
+.snap-meta-text {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.snap-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.snap-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.snap-tag.purple {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.snap-tag.amber {
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .snapshots-detail-pane {
@@ -1023,13 +1126,18 @@ input, textarea, pre, code, .selectable {
 
 .inspector-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 22px 14px;
+  padding: 16px 22px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   flex-shrink: 0;
+}
+
+.inspector-heading {
+  min-width: 0;
+  flex: 1;
 }
 
 .inspector-title {
@@ -1037,6 +1145,9 @@ input, textarea, pre, code, .selectable {
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector-path {
@@ -1044,14 +1155,15 @@ input, textarea, pre, code, .selectable {
   font-size: 11.5px;
   color: var(--text-secondary);
   margin-top: 3px;
-  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector-actions {
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-wrap: wrap;
   flex-shrink: 0;
 }
 
@@ -1059,16 +1171,82 @@ input, textarea, pre, code, .selectable {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 10px 22px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface-secondary);
   flex-shrink: 0;
 }
 
+.id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  cursor: default;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.id-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
 .inspector-body {
   flex: 1;
   overflow-y: auto;
   padding: 18px 22px 28px;
+}
+
+/* Native macOS Inspector Key-Value Grid */
+.detail-kv-list {
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.detail-kv-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 16px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.detail-kv-row:last-child {
+  border-bottom: none;
+}
+
+.detail-kv-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.detail-kv-value {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  line-height: 1.48;
+}
+
+.detail-kv-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 /* Diff Viewer */
