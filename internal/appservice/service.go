@@ -704,73 +704,65 @@ func (s *Service) RestoreSnapshot(ctx context.Context, req RestoreSnapshotReques
 // DeleteSnapshot removes a snapshot manifest from the local vault and catalog (does not delete remotes).
 func (s *Service) DeleteSnapshot(ctx context.Context, id string) error {
 	_, err := s.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
-		SnapshotID:   id,
-		DeleteRemote: false,
+		SnapshotID: id,
+		Mode:       "local_only",
 	})
 	return err
 }
 
-// DeleteSnapshotWithOptions removes a snapshot from the local vault/catalog and, when DeleteRemote
-// is true, also removes its manifest from every synced remote connector so background index pulls
-// will not re-import it. Remote deletions run before local deletion so network failures never leave
-// partial orphaned remote copies silently disappearing from the local catalog.
-func (s *Service) DeleteSnapshotWithOptions(ctx context.Context, req DeleteSnapshotRequest) (*DeleteSnapshotResponse, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+func resolveDeleteMode(mode string, deleteRemote bool) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	switch m {
+	case "":
+		if deleteRemote {
+			return "delete", nil
+		}
+		return "delete", nil
+	case "delete", "free_local", "local_only":
+		return m, nil
+	default:
+		return "", fmt.Errorf("invalid delete mode %q (expected delete, free_local, or local_only)", mode)
+	}
+}
 
+// DeleteSnapshotWithOptions deletes a single snapshot (locally + synced remotes by default)
+// or frees its local blobs while keeping the cloud backup and searchable index ("free_local").
+func (s *Service) DeleteSnapshotWithOptions(ctx context.Context, req DeleteSnapshotRequest) (*DeleteSnapshotResponse, error) {
 	id := strings.TrimSpace(req.SnapshotID)
 	if id == "" {
 		return nil, errors.New("snapshot id is required")
 	}
-	cfg, paths, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	batchRes, err := s.DeleteSnapshotsBatch(ctx, DeleteSnapshotsBatchRequest{
+		SnapshotIDs:  []string{id},
+		Mode:         req.Mode,
+		DeleteRemote: req.DeleteRemote,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
-
-	m, _, remotes, err := cat.GetSnapshot(id)
-	if err != nil {
-		return nil, err
+	if msg, failed := batchRes.Failed[id]; failed {
+		return nil, errors.New(msg)
 	}
-
-	resp := &DeleteSnapshotResponse{
-		SnapshotID: id,
-	}
-
-	if req.DeleteRemote && len(remotes) > 0 {
-		for _, remoteName := range remotes {
-			rc, ok := cfg.GetRemote(remoteName)
-			if !ok {
-				continue
-			}
-			remoteRepo, closeFn, openErr := s.openRemoteRepo(ctx, rc, paths, false)
-			if openErr != nil {
-				return nil, fmt.Errorf("delete remote %q: %w", remoteName, openErr)
-			}
-			delErr := remoteRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID)
-			closeFn()
-			if delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
-				return nil, fmt.Errorf("delete remote %q manifest %s: %w", remoteName, m.SnapshotID, delErr)
-			}
-			resp.RemotesDeleted = append(resp.RemotesDeleted, remoteName)
-		}
-	}
-
-	if err := localRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	if err := cat.DeleteSnapshot(id); err != nil {
-		return nil, err
-	}
-	resp.LocalDeleted = true
-	return resp, nil
+	return &DeleteSnapshotResponse{
+		SnapshotID:     id,
+		Mode:           batchRes.Mode,
+		LocalDeleted:   len(batchRes.DeletedIDs) > 0,
+		Offloaded:      len(batchRes.OffloadedIDs) > 0,
+		RemotesDeleted: batchRes.RemotesDeleted,
+		ReclaimedBytes: batchRes.ReclaimedBytes,
+	}, nil
 }
 
-// DeleteSnapshotsBatch removes multiple snapshots locally and optionally from synced remote stores,
-// reusing each opened remote repository connection across the batch for speed.
+// DeleteSnapshotsBatch removes or offloads multiple snapshots in one session, reusing each opened
+// remote repository connection and running local blob GC once at the end to reclaim disk space.
 func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsBatchRequest) (*DeleteSnapshotsBatchResponse, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+
+	mode, err := resolveDeleteMode(req.Mode, req.DeleteRemote)
+	if err != nil {
+		return nil, err
+	}
 
 	seen := make(map[string]struct{}, len(req.SnapshotIDs))
 	ids := make([]string, 0, len(req.SnapshotIDs))
@@ -789,7 +781,7 @@ func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsB
 		return nil, errors.New("at least one snapshot id is required")
 	}
 
-	cfg, paths, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	cfg, paths, localRepo, cat, eng, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -821,32 +813,59 @@ func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsB
 	}
 
 	resp := &DeleteSnapshotsBatchResponse{
+		Mode:       mode,
 		DeletedIDs: make([]string, 0, len(ids)),
 	}
 	remoteDeletedSet := make(map[string]struct{})
+	localTouched := false
+
+	recordFail := func(id, msg string) {
+		if resp.Failed == nil {
+			resp.Failed = make(map[string]string)
+		}
+		resp.Failed[id] = msg
+	}
 
 	for _, id := range ids {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return resp, ctxErr
 		}
-		m, _, remotes, getErr := cat.GetSnapshot(id)
+		m, hasLocal, remotes, getErr := cat.GetSnapshot(id)
 		if getErr != nil {
-			if resp.Failed == nil {
-				resp.Failed = make(map[string]string)
-			}
-			resp.Failed[id] = getErr.Error()
+			recordFail(id, getErr.Error())
 			continue
 		}
 
+		if mode == "free_local" {
+			if len(remotes) == 0 {
+				recordFail(id, "cannot free local space: snapshot has no cloud/remote backup")
+				continue
+			}
+			if !hasLocal {
+				// Already cloud-only; treat cleanly as offloaded without error.
+				resp.OffloadedIDs = append(resp.OffloadedIDs, id)
+				continue
+			}
+			if delErr := localRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				recordFail(id, delErr.Error())
+				continue
+			}
+			if setErr := cat.SetHasLocalBlobs(id, false); setErr != nil {
+				recordFail(id, setErr.Error())
+				continue
+			}
+			resp.OffloadedIDs = append(resp.OffloadedIDs, id)
+			localTouched = true
+			continue
+		}
+
+		// mode == "delete" (default: delete synced remotes + local) or "local_only".
 		remoteFailed := false
-		if req.DeleteRemote && len(remotes) > 0 {
+		if mode == "delete" && len(remotes) > 0 {
 			for _, remoteName := range remotes {
 				remoteRepo, exists, openErr := getRemoteRepo(remoteName)
 				if openErr != nil {
-					if resp.Failed == nil {
-						resp.Failed = make(map[string]string)
-					}
-					resp.Failed[id] = fmt.Sprintf("open remote %q: %v", remoteName, openErr)
+					recordFail(id, fmt.Sprintf("open remote %q: %v", remoteName, openErr))
 					remoteFailed = true
 					break
 				}
@@ -854,10 +873,7 @@ func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsB
 					continue
 				}
 				if delErr := remoteRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
-					if resp.Failed == nil {
-						resp.Failed = make(map[string]string)
-					}
-					resp.Failed[id] = fmt.Sprintf("delete remote %q: %v", remoteName, delErr)
+					recordFail(id, fmt.Sprintf("delete remote %q: %v", remoteName, delErr))
 					remoteFailed = true
 					break
 				}
@@ -869,20 +885,27 @@ func (s *Service) DeleteSnapshotsBatch(ctx context.Context, req DeleteSnapshotsB
 		}
 
 		if delErr := localRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
-			if resp.Failed == nil {
-				resp.Failed = make(map[string]string)
-			}
-			resp.Failed[id] = delErr.Error()
+			recordFail(id, delErr.Error())
 			continue
 		}
 		if delErr := cat.DeleteSnapshot(id); delErr != nil {
-			if resp.Failed == nil {
-				resp.Failed = make(map[string]string)
-			}
-			resp.Failed[id] = delErr.Error()
+			recordFail(id, delErr.Error())
 			continue
 		}
 		resp.DeletedIDs = append(resp.DeletedIDs, id)
+		if hasLocal {
+			localTouched = true
+		}
+	}
+
+	// Reclaim unreferenced local encrypted blobs immediately whenever local copies were removed.
+	if localTouched {
+		if gcRes, gcErr := eng.GC(ctx, snapshot.GCOptions{
+			GraceWindow:     -1,
+			ForceSingleHost: true,
+		}); gcErr == nil && gcRes != nil {
+			resp.ReclaimedBytes = gcRes.ReclaimedBytes
+		}
 	}
 
 	if len(remoteDeletedSet) > 0 {

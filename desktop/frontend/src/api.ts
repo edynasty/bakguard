@@ -30,6 +30,7 @@ import type {
   RoutingRule,
   SaveSnapshotResponse,
   ScanResponse,
+  SnapshotDeleteMode,
   SnapshotDetailResponse,
   SyncResponse,
 } from './types';
@@ -112,17 +113,17 @@ export const api = {
     mirror: boolean;
     no_safety_backup: boolean;
   }) => invoke<RestoreResult>('RestoreSnapshot', [req], req),
-  deleteSnapshot: (id: string, deleteRemote = false) =>
+  deleteSnapshot: (id: string, mode: SnapshotDeleteMode = 'delete') =>
     invoke<DeleteSnapshotResponse>(
       'DeleteSnapshotWithOptions',
-      [{ snapshot_id: id, delete_remote: deleteRemote }],
-      { snapshot_id: id, delete_remote: deleteRemote },
+      [{ snapshot_id: id, mode }],
+      { snapshot_id: id, mode },
     ),
-  deleteSnapshotsBatch: (ids: string[], deleteRemote = false) =>
+  deleteSnapshotsBatch: (ids: string[], mode: SnapshotDeleteMode = 'delete') =>
     invoke<DeleteSnapshotsBatchResponse>(
       'DeleteSnapshotsBatch',
-      [{ snapshot_ids: ids, delete_remote: deleteRemote }],
-      { snapshot_ids: ids, delete_remote: deleteRemote },
+      [{ snapshot_ids: ids, mode }],
+      { snapshot_ids: ids, mode },
     ),
 
   listConnectorCatalog: () => invoke<ConnectorTypeSpec[]>('ListConnectorCatalog', []),

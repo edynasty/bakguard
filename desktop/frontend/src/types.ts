@@ -490,14 +490,22 @@ export interface DaemonLogsResponse {
   content: string;
 }
 
+export type SnapshotDeleteMode = 'delete' | 'free_local';
+
 export interface DeleteSnapshotResponse {
   snapshot_id: string;
+  mode: SnapshotDeleteMode;
   local_deleted: boolean;
+  offloaded?: boolean;
   remotes_deleted?: string[];
+  reclaimed_bytes?: number;
 }
 
 export interface DeleteSnapshotsBatchResponse {
+  mode: SnapshotDeleteMode;
   deleted_ids: string[];
+  offloaded_ids?: string[];
   remotes_deleted?: string[];
+  reclaimed_bytes?: number;
   failed?: Record<string, string>;
 }

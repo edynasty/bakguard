@@ -106,29 +106,38 @@ type RestoreSnapshotRequest struct {
 	NoSafetyBackup bool   `json:"no_safety_backup"`
 }
 
-// DeleteSnapshotRequest removes a snapshot locally and optionally deletes its manifest from synced remotes.
+// DeleteSnapshotRequest removes a snapshot everywhere ("delete"), frees local blobs while keeping
+// cloud backup & index ("free_local"), or removes local index only ("local_only").
 type DeleteSnapshotRequest struct {
 	SnapshotID   string `json:"snapshot_id"`
-	DeleteRemote bool   `json:"delete_remote"`
+	Mode         string `json:"mode,omitempty"`
+	DeleteRemote bool   `json:"delete_remote,omitempty"`
 }
 
-// DeleteSnapshotResponse summarizes local and optional remote deletion results.
+// DeleteSnapshotResponse summarizes single-snapshot delete or local-space offload results.
 type DeleteSnapshotResponse struct {
 	SnapshotID     string   `json:"snapshot_id"`
+	Mode           string   `json:"mode"`
 	LocalDeleted   bool     `json:"local_deleted"`
+	Offloaded      bool     `json:"offloaded,omitempty"`
 	RemotesDeleted []string `json:"remotes_deleted,omitempty"`
+	ReclaimedBytes int64    `json:"reclaimed_bytes,omitempty"`
 }
 
-// DeleteSnapshotsBatchRequest deletes multiple snapshots locally and optionally from synced remotes.
+// DeleteSnapshotsBatchRequest deletes or offloads multiple snapshots in one session.
 type DeleteSnapshotsBatchRequest struct {
 	SnapshotIDs  []string `json:"snapshot_ids"`
-	DeleteRemote bool     `json:"delete_remote"`
+	Mode         string   `json:"mode,omitempty"`
+	DeleteRemote bool     `json:"delete_remote,omitempty"`
 }
 
-// DeleteSnapshotsBatchResponse summarizes batch deletion across local and optional remote stores.
+// DeleteSnapshotsBatchResponse summarizes batch deletion or local-space offload results.
 type DeleteSnapshotsBatchResponse struct {
+	Mode           string            `json:"mode"`
 	DeletedIDs     []string          `json:"deleted_ids"`
+	OffloadedIDs   []string          `json:"offloaded_ids,omitempty"`
 	RemotesDeleted []string          `json:"remotes_deleted,omitempty"`
+	ReclaimedBytes int64             `json:"reclaimed_bytes,omitempty"`
 	Failed         map[string]string `json:"failed,omitempty"`
 }
 

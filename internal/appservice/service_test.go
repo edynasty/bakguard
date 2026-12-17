@@ -383,42 +383,78 @@ func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
 		t.Fatalf("SaveSnapshot 2: %v", err)
 	}
 
-	// 1. Delete s1 locally only -> remote still has it and pull-index restores it.
-	res1, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
-		SnapshotID:   s1.Manifest.SnapshotID,
-		DeleteRemote: false,
+	// 1. Free local space on synced snapshot s1 -> stays in catalog as cloud-only, reclaims disk,
+	// and can STILL restore on demand from mock-cloud!
+	offloadRes, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
+		SnapshotID: s1.Manifest.SnapshotID,
+		Mode:       "free_local",
 	})
 	if err != nil {
-		t.Fatalf("DeleteSnapshotWithOptions(local): %v", err)
+		t.Fatalf("DeleteSnapshotWithOptions(free_local): %v", err)
 	}
-	if !res1.LocalDeleted || len(res1.RemotesDeleted) != 0 {
-		t.Fatalf("unexpected local delete result: %+v", res1)
+	if !offloadRes.Offloaded || offloadRes.LocalDeleted || offloadRes.ReclaimedBytes <= 0 {
+		t.Fatalf("unexpected offload result: %+v", offloadRes)
+	}
+	detailS1, err := svc.GetSnapshot(ctx, s1.Manifest.SnapshotID)
+	if err != nil {
+		t.Fatalf("expected s1 to remain searchable in catalog after free_local, err=%v", err)
+	}
+	if detailS1.HasLocalBlobs || len(detailS1.Remotes) != 1 || detailS1.Remotes[0] != "mock-cloud" {
+		t.Fatalf("expected s1 to become cloud-only on mock-cloud, got %+v", detailS1)
+	}
+	restoreTarget := filepath.Join(root, "restored-from-cloud.conf")
+	if _, err := svc.RestoreSnapshot(ctx, RestoreSnapshotRequest{
+		SnapshotID:     s1.Manifest.SnapshotID,
+		To:             restoreTarget,
+		NoSafetyBackup: true,
+	}); err != nil {
+		t.Fatalf("RestoreSnapshot on-demand from cloud after free_local: %v", err)
+	}
+	if gotBytes, err := os.ReadFile(restoreTarget); err != nil || string(gotBytes) != "one=1\n" {
+		t.Fatalf("unexpected restored cloud content: %q err=%v", string(gotBytes), err)
 	}
 
-	// 2. Delete s2 locally AND on remote -> remote manifest is gone, pull-index will NOT re-import s2.
+	// 1b. Free local space on a local-only snapshot (no remote) must fail safely.
+	localOnlyFile := filepath.Join(root, "local-only.conf")
+	if err := os.WriteFile(localOnlyFile, []byte("local=only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sLocalOnly, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{Path: localOnlyFile, Reason: "local only", AutoSync: false})
+	if err != nil {
+		t.Fatalf("SaveSnapshot local-only: %v", err)
+	}
+	if _, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
+		SnapshotID: sLocalOnly.Manifest.SnapshotID,
+		Mode:       "free_local",
+	}); err == nil {
+		t.Fatal("expected free_local to fail safely for local-only snapshot with no cloud copy")
+	}
+
+	// 2. Default delete (Mode: "delete") on s2 -> removes both local and remote manifest, reclaims local blobs,
+	// and pull-index will NOT resurrect s2.
 	res2, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
-		SnapshotID:   s2.Manifest.SnapshotID,
-		DeleteRemote: true,
+		SnapshotID: s2.Manifest.SnapshotID,
+		Mode:       "delete",
 	})
 	if err != nil {
-		t.Fatalf("DeleteSnapshotWithOptions(remote): %v", err)
+		t.Fatalf("DeleteSnapshotWithOptions(delete): %v", err)
 	}
-	if !res2.LocalDeleted || len(res2.RemotesDeleted) != 1 || res2.RemotesDeleted[0] != "mock-cloud" {
+	if !res2.LocalDeleted || len(res2.RemotesDeleted) != 1 || res2.RemotesDeleted[0] != "mock-cloud" || res2.ReclaimedBytes <= 0 {
 		t.Fatalf("unexpected remote delete result: %+v", res2)
 	}
 
-	// Run pull-index: s1 comes back from mock-cloud, s2 stays deleted!
+	// Run pull-index: s1 stays cloud-only, s2 stays permanently gone!
 	if _, err := svc.SyncConnector(ctx, SyncRequest{Remote: "mock-cloud", Direction: "pull", PullIndex: true}); err != nil {
 		t.Fatalf("SyncConnector pull-index: %v", err)
 	}
 	if _, err := svc.GetSnapshot(ctx, s1.Manifest.SnapshotID); err != nil {
-		t.Fatalf("expected s1 to be re-indexed from remote after local-only delete, err=%v", err)
+		t.Fatalf("expected s1 to remain in catalog, err=%v", err)
 	}
 	if _, err := svc.GetSnapshot(ctx, s2.Manifest.SnapshotID); err == nil {
-		t.Fatal("expected s2 to remain deleted after DeleteRemote=true and pull-index")
+		t.Fatal("expected s2 to remain deleted after Mode=delete and pull-index")
 	}
 
-	// 3. Batch delete multiple snapshots including remote cleanup.
+	// 3. Batch delete multiple snapshots (cloud-only s1 + local-only sLocalOnly + synced s3).
 	f3 := filepath.Join(root, "three.conf")
 	if err := os.WriteFile(f3, []byte("three=3\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -429,13 +465,13 @@ func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
 	}
 
 	batchRes, err := svc.DeleteSnapshotsBatch(ctx, DeleteSnapshotsBatchRequest{
-		SnapshotIDs:  []string{s1.Manifest.SnapshotID, s3.Manifest.SnapshotID, s3.Manifest.SnapshotID},
-		DeleteRemote: true,
+		SnapshotIDs: []string{s1.Manifest.SnapshotID, sLocalOnly.Manifest.SnapshotID, s3.Manifest.SnapshotID, s3.Manifest.SnapshotID},
+		Mode:        "delete",
 	})
 	if err != nil {
 		t.Fatalf("DeleteSnapshotsBatch: %v", err)
 	}
-	if len(batchRes.DeletedIDs) != 2 || len(batchRes.Failed) != 0 {
+	if len(batchRes.DeletedIDs) != 3 || len(batchRes.Failed) != 0 {
 		t.Fatalf("unexpected batch delete result: %+v", batchRes)
 	}
 	if len(batchRes.RemotesDeleted) != 1 || batchRes.RemotesDeleted[0] != "mock-cloud" {
@@ -449,6 +485,6 @@ func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
 		t.Fatalf("ListSnapshots: %v", err)
 	}
 	if listRes.Count != 0 {
-		t.Fatalf("expected 0 snapshots after batch remote delete + pull-index, got %d", listRes.Count)
+		t.Fatalf("expected 0 snapshots after batch delete + pull-index, got %d", listRes.Count)
 	}
 }

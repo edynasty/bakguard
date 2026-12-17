@@ -14,6 +14,7 @@ import type {
   DiffResult,
   Locale,
   RestoreResult,
+  SnapshotDeleteMode,
   SnapshotDetailResponse,
   SnapshotSummary,
 } from '../types';
@@ -91,7 +92,7 @@ export function SnapshotsView({
   // Modals
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteTargetMode, setDeleteTargetMode] = useState<'single' | 'batch'>('single');
-  const [deleteRemote, setDeleteRemote] = useState(false);
+  const [deleteActionMode, setDeleteActionMode] = useState<SnapshotDeleteMode>('delete');
   const [deleting, setDeleting] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [checkedIDs, setCheckedIDs] = useState<string[]>([]);
@@ -294,22 +295,24 @@ export function SnapshotsView({
   };
 
   const handleDelete = async () => {
+    const effectiveMode: SnapshotDeleteMode = canFreeLocal ? deleteActionMode : 'delete';
     if (deleteTargetMode === 'batch') {
       if (checkedIDs.length === 0) return;
       setDeleting(true);
       try {
-        const res = await api.deleteSnapshotsBatch(checkedIDs, deleteRemote);
-        const deletedSet = new Set(res.deleted_ids || []);
-        const okCount = deletedSet.size;
+        const res = await api.deleteSnapshotsBatch(checkedIDs, effectiveMode);
+        const doneIDs = effectiveMode === 'free_local' ? res.offloaded_ids || [] : res.deleted_ids || [];
+        const doneSet = new Set(doneIDs);
+        const okCount = doneSet.size;
         const failCount = res.failed ? Object.keys(res.failed).length : 0;
 
         setShowDeleteConfirm(false);
-        setDeleteRemote(false);
-        if (deletedSet.has(selectedID)) {
+        setDeleteActionMode('delete');
+        if (effectiveMode !== 'free_local' && doneSet.has(selectedID)) {
           onSelectID('');
         }
         if (failCount > 0) {
-          setCheckedIDs((prev) => prev.filter((id) => !deletedSet.has(id)));
+          setCheckedIDs((prev) => prev.filter((id) => !doneSet.has(id)));
           const firstErr = Object.values(res.failed || {})[0] || '';
           onNotify(
             `${t(locale, 'batchDeletePartialMsg', { ok: okCount, fail: failCount })}${firstErr ? `: ${firstErr}` : ''}`,
@@ -318,7 +321,14 @@ export function SnapshotsView({
         } else {
           setCheckedIDs([]);
           setSelectMode(false);
-          if (res.remotes_deleted && res.remotes_deleted.length > 0) {
+          if (effectiveMode === 'free_local') {
+            onNotify(
+              t(locale, 'freeLocalBatchDoneMsg', {
+                count: okCount,
+                size: formatBytes(res.reclaimed_bytes || 0),
+              }),
+            );
+          } else if (res.remotes_deleted && res.remotes_deleted.length > 0) {
             onNotify(
               t(locale, 'batchDeleteRemoteDoneMsg', {
                 count: okCount,
@@ -341,14 +351,24 @@ export function SnapshotsView({
     if (!detail) return;
     setDeleting(true);
     try {
-      const res = await api.deleteSnapshot(detail.manifest.snapshot_id, deleteRemote);
+      const res = await api.deleteSnapshot(detail.manifest.snapshot_id, effectiveMode);
       setShowDeleteConfirm(false);
-      setDeleteRemote(false);
-      onSelectID('');
-      if (res?.remotes_deleted && res.remotes_deleted.length > 0) {
-        onNotify(t(locale, 'deleteRemoteDoneMsg', { remotes: res.remotes_deleted.join(', ') }));
+      setDeleteActionMode('delete');
+      if (effectiveMode === 'free_local') {
+        onNotify(
+          t(locale, 'freeLocalDoneMsg', {
+            size: formatBytes(res.reclaimed_bytes || 0),
+          }),
+        );
       } else {
-        onNotify(t(locale, 'deleteLocalDoneMsg'));
+        onSelectID('');
+        if (res?.remotes_deleted && res.remotes_deleted.length > 0) {
+          onNotify(t(locale, 'deleteRemoteDoneMsg', { remotes: res.remotes_deleted.join(', ') }));
+        } else if (res?.reclaimed_bytes && res.reclaimed_bytes > 0) {
+          onNotify(t(locale, 'deleteLocalReclaimedMsg', { size: formatBytes(res.reclaimed_bytes) }));
+        } else {
+          onNotify(t(locale, 'deleteLocalDoneMsg'));
+        }
       }
       onChanged();
     } catch (err) {
@@ -410,6 +430,18 @@ export function SnapshotsView({
           ),
         ).sort()
       : detail?.remotes || [];
+  const deleteDialogHasLocal =
+    deleteTargetMode === 'batch'
+      ? checkedItems.some((it) => it.has_local_blobs)
+      : Boolean(detail?.has_local_blobs);
+  const deleteDialogAllHaveRemote =
+    deleteTargetMode === 'batch'
+      ? checkedItems.length > 0 && checkedItems.every((it) => (it.remotes?.length || 0) > 0)
+      : (detail?.remotes.length || 0) > 0;
+  // "Free local space (keep cloud)" is only offered when EVERY selected item has a cloud copy AND
+  // at least one item currently occupies local disk space.
+  const canFreeLocal = deleteDialogAllHaveRemote && deleteDialogHasLocal;
+  const isPureCloudOnly = deleteDialogRemotes.length > 0 && !deleteDialogHasLocal;
   const allChecked = items.length > 0 && checkedIDs.length === items.length;
 
   return (
@@ -481,7 +513,7 @@ export function SnapshotsView({
                 disabled={checkedIDs.length === 0}
                 onClick={() => {
                   setDeleteTargetMode('batch');
-                  setDeleteRemote(false);
+                  setDeleteActionMode('delete');
                   setShowDeleteConfirm(true);
                 }}
               >
@@ -610,7 +642,7 @@ export function SnapshotsView({
                     aria-label={t(locale, 'delete')}
                     onClick={() => {
                       setDeleteTargetMode('single');
-                      setDeleteRemote(false);
+                      setDeleteActionMode('delete');
                       setShowDeleteConfirm(true);
                     }}
                   >
@@ -850,7 +882,7 @@ export function SnapshotsView({
         </div>
       </div>
 
-      {/* Delete Confirm Sheet (Single or Batch) */}
+      {/* Delete / Free Local Space Sheet (Single or Batch) */}
       {showDeleteConfirm && (deleteTargetMode === 'batch' ? checkedIDs.length > 0 : Boolean(m)) && (
         <div
           className="sheet-backdrop"
@@ -862,13 +894,27 @@ export function SnapshotsView({
             <div className="sheet-header">
               <div className="sheet-title">
                 {deleteTargetMode === 'batch'
-                  ? t(locale, 'batchDeleteConfirmTitle', { count: checkedIDs.length })
-                  : t(locale, 'deleteConfirmTitle')}
+                  ? canFreeLocal
+                    ? t(locale, 'batchDeleteConfirmTitleBoth', { count: checkedIDs.length })
+                    : isPureCloudOnly
+                      ? t(locale, 'batchDeleteConfirmTitleCloudOnly', { count: checkedIDs.length })
+                      : t(locale, 'batchDeleteConfirmTitle', { count: checkedIDs.length })
+                  : canFreeLocal
+                    ? t(locale, 'deleteConfirmTitleBoth')
+                    : isPureCloudOnly
+                      ? t(locale, 'deleteConfirmTitleCloudOnly')
+                      : t(locale, 'deleteConfirmTitle')}
               </div>
             </div>
             <div className="sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
-                {t(locale, 'deleteConfirmBody')}
+                {canFreeLocal
+                  ? t(locale, 'deleteConfirmBodyChoose', { remotes: deleteDialogRemotes.join(', ') })
+                  : isPureCloudOnly
+                    ? t(locale, 'deleteConfirmBodyCloudOnly', { remotes: deleteDialogRemotes.join(', ') })
+                    : deleteDialogRemotes.length > 0
+                      ? t(locale, 'deleteConfirmBodyMixed', { remotes: deleteDialogRemotes.join(', ') })
+                      : t(locale, 'deleteConfirmBodyLocalOnly')}
               </p>
 
               {deleteTargetMode === 'batch' ? (
@@ -890,38 +936,49 @@ export function SnapshotsView({
                 )
               )}
 
-              {deleteDialogRemotes.length > 0 && (
-                <div
-                  className="inset-group"
-                  style={{
-                    borderColor: deleteRemote ? 'rgba(255, 69, 58, 0.35)' : undefined,
-                  }}
-                >
-                  <div className="inset-row" style={{ gap: 12 }}>
+              {canFreeLocal && (
+                <div className="delete-mode-list" role="radiogroup">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={deleteActionMode === 'free_local'}
+                    disabled={deleting}
+                    className={`delete-mode-card ${deleteActionMode === 'free_local' ? 'active' : ''}`}
+                    onClick={() => setDeleteActionMode('free_local')}
+                  >
+                    <span className="delete-radio">
+                      {deleteActionMode === 'free_local' && <span className="delete-radio-dot" />}
+                    </span>
                     <div className="inset-row-label">
-                      <div className="inset-row-title">
-                        {t(locale, 'deleteRemoteToggle', { remotes: deleteDialogRemotes.join(', ') })}
-                      </div>
-                      <div
-                        className="inset-row-desc"
-                        style={{ color: deleteRemote ? 'var(--red)' : undefined }}
-                      >
-                        {deleteRemote
-                          ? t(locale, 'deleteRemoteHintOn', { remotes: deleteDialogRemotes.join(', ') })
-                          : t(locale, 'deleteRemoteHintOff')}
+                      <div className="inset-row-title">{t(locale, 'deleteModeFreeLocalTitle')}</div>
+                      <div className="inset-row-desc">
+                        {t(locale, 'deleteModeFreeLocalDesc', {
+                          remotes: deleteDialogRemotes.join(', '),
+                        })}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={deleteRemote}
-                      disabled={deleting}
-                      className={`apple-switch ${deleteRemote ? 'checked' : ''}`}
-                      onClick={() => setDeleteRemote((v) => !v)}
-                    >
-                      <span className="apple-switch-knob" />
-                    </button>
-                  </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={deleteActionMode === 'delete'}
+                    disabled={deleting}
+                    className={`delete-mode-card danger ${deleteActionMode === 'delete' ? 'active' : ''}`}
+                    onClick={() => setDeleteActionMode('delete')}
+                  >
+                    <span className="delete-radio">
+                      {deleteActionMode === 'delete' && <span className="delete-radio-dot" />}
+                    </span>
+                    <div className="inset-row-label">
+                      <div className="inset-row-title">{t(locale, 'deleteModeDeleteAllTitle')}</div>
+                      <div className="inset-row-desc">
+                        {t(locale, 'deleteModeDeleteAllDesc', {
+                          remotes: deleteDialogRemotes.join(', '),
+                        })}
+                      </div>
+                    </div>
+                  </button>
                 </div>
               )}
             </div>
@@ -937,17 +994,19 @@ export function SnapshotsView({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-danger-solid"
+                  className={`btn ${canFreeLocal && deleteActionMode === 'free_local' ? 'btn-primary' : 'btn-danger-solid'}`}
                   disabled={deleting}
                   onClick={handleDelete}
                 >
                   {deleting
                     ? t(locale, 'deletingBtn')
-                    : deleteRemote && deleteDialogRemotes.length > 0
-                      ? t(locale, 'confirmDeleteBoth')
-                      : deleteDialogRemotes.length > 0
-                        ? t(locale, 'confirmDeleteLocal')
-                        : t(locale, 'confirmDelete')}
+                    : canFreeLocal && deleteActionMode === 'free_local'
+                      ? t(locale, 'confirmFreeLocalBtn')
+                      : isPureCloudOnly
+                        ? t(locale, 'confirmDeleteCloudBtn')
+                        : deleteDialogRemotes.length > 0
+                          ? t(locale, 'confirmDeleteBoth')
+                          : t(locale, 'confirmDelete')}
                 </button>
               </div>
             </div>

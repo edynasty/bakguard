@@ -1179,6 +1179,73 @@ input, textarea, pre, code, .selectable {
   background: var(--accent-soft);
 }
 
+.delete-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.delete-mode-card {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  cursor: default;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.delete-mode-card:hover {
+  border-color: var(--border-strong);
+}
+
+.delete-mode-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.delete-mode-card.active.danger {
+  border-color: rgba(255, 69, 58, 0.55);
+  background: var(--red-soft);
+}
+
+.delete-radio {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.delete-mode-card.active .delete-radio {
+  border-color: var(--accent);
+}
+
+.delete-mode-card.active.danger .delete-radio {
+  border-color: var(--red);
+}
+
+.delete-radio-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.delete-mode-card.active.danger .delete-radio-dot {
+  background: var(--red);
+}
+
 .snap-row:hover {
   background: var(--bg-hover);
 }
