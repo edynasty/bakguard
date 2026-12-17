@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
+	"github.com/edynasty/bakguard/internal/cli"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -19,7 +21,23 @@ var assets embed.FS
 //go:embed build/appicon.png
 var appIcon []byte
 
+// isCLISubcommandInvocation reports whether argv invokes a CLI subcommand
+// (e.g. "hook", "check", "save") rather than launching the desktop GUI
+// (which receives no args, desktop flags like --preview-http/--config,
+// or macOS LaunchServices -psn_0_... arguments).
+func isCLISubcommandInvocation(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	first := strings.TrimSpace(args[1])
+	return first != "" && !strings.HasPrefix(first, "-")
+}
+
 func main() {
+	if isCLISubcommandInvocation(os.Args) {
+		os.Exit(cli.Execute())
+	}
+
 	previewHTTP := flag.String("preview-http", "", "run loopback HTTP preview server (e.g. 127.0.0.1:18422) instead of native window")
 	configPath := flag.String("config", "", "optional override path to BakGuard config.yaml")
 	flag.Parse()
