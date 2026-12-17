@@ -515,8 +515,8 @@ func TestCCSwitchHarnessesAndGranularSetComponent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status all: %v", err)
 	}
-	if len(st.Results) != 12 {
-		t.Fatalf("expected 12 CC Switch harnesses, got %d", len(st.Results))
+	if len(st.Results) != 13 {
+		t.Fatalf("expected 13 supported harnesses (CC Switch + OMP), got %d", len(st.Results))
 	}
 	detectedCount := 0
 	for _, r := range st.Results {
@@ -590,6 +590,133 @@ func TestCCSwitchHarnessesAndGranularSetComponent(t *testing.T) {
 		if r.RuleInstalled || r.SkillInstalled || r.HookInstalled {
 			t.Errorf("harness %q still has installed asset after uninstall: %+v", r.Harness, r)
 		}
+	}
+}
+
+func TestOMPHarnessAndHook(t *testing.T) {
+	home := t.TempDir()
+	ompAgentDir := filepath.Join(home, ".omp", "agent")
+	siblingExt := filepath.Join(ompAgentDir, "extensions", "notify.ts")
+	if err := os.MkdirAll(filepath.Dir(siblingExt), 0o755); err != nil {
+		t.Fatalf("mkdir omp extensions: %v", err)
+	}
+	if err := os.WriteFile(siblingExt, []byte("export default function notify() {}\n"), 0o644); err != nil {
+		t.Fatalf("write sibling ext: %v", err)
+	}
+
+	inst, err := agentkit.Install(agentkit.InstallOptions{
+		Harness:     "omp",
+		WithHook:    true,
+		HomeDir:     home,
+		BakguardBin: "/usr/local/bin/bakguard",
+	})
+	if err != nil {
+		t.Fatalf("Install omp: %v", err)
+	}
+	if len(inst.Results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(inst.Results))
+	}
+	hr := inst.Results[0]
+	if !hr.Detected || !hr.SupportsHook || !hr.RuleInstalled || !hr.SkillInstalled || !hr.HookInstalled {
+		t.Fatalf("unexpected omp install status: %+v", hr)
+	}
+	ruleBytes := string(mustReadFile(t, hr.RulePath))
+	if !strings.Contains(ruleBytes, "alwaysApply: true") {
+		t.Fatalf("expected OMP alwaysApply frontmatter in rule: %s", ruleBytes)
+	}
+	hookBytes := string(mustReadFile(t, hr.HookPath))
+	if !strings.Contains(hookBytes, `"/usr/local/bin/bakguard"`) || !strings.Contains(hookBytes, `pi.on("tool_call"`) {
+		t.Fatalf("unexpected OMP hook extension content: %s", hookBytes)
+	}
+
+	// EvalPreTool for omp: block write/edit/bash ad-hoc backups, allow normal files.
+	ompCases := []struct {
+		name      string
+		payload   string
+		wantBlock bool
+	}{
+		{
+			name:      "block_write_bak",
+			payload:   `{"toolName":"write","input":{"path":"/tmp/models.yml.bak_20261217"}}`,
+			wantBlock: true,
+		},
+		{
+			name:      "block_edit_orig",
+			payload:   `{"toolName":"edit","input":{"path":"/tmp/config.yaml.orig"}}`,
+			wantBlock: true,
+		},
+		{
+			name:      "block_bash_cp_bak",
+			payload:   `{"toolName":"bash","input":{"command":"cp app.yaml app.yaml.bak"}}`,
+			wantBlock: true,
+		},
+		{
+			name:      "allow_normal_write",
+			payload:   `{"toolName":"write","input":{"path":"/tmp/models.yml"}}`,
+			wantBlock: false,
+		},
+		{
+			name:      "allow_read",
+			payload:   `{"toolName":"read","input":{"path":"/tmp/models.yml.bak"}}`,
+			wantBlock: false,
+		},
+	}
+	for _, tc := range ompCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := agentkit.EvalPreTool("omp", strings.NewReader(tc.payload))
+			if err != nil {
+				t.Fatalf("EvalPreTool(omp): %v", err)
+			}
+			var parsed struct {
+				Block  bool   `json:"block"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(out, &parsed); err != nil {
+				t.Fatalf("unmarshal omp decision %q: %v", string(out), err)
+			}
+			if parsed.Block != tc.wantBlock {
+				t.Fatalf("payload=%s block=%v want=%v out=%s", tc.payload, parsed.Block, tc.wantBlock, string(out))
+			}
+			if tc.wantBlock && parsed.Reason == "" {
+				t.Fatalf("expected non-empty reason when blocked")
+			}
+		})
+	}
+
+	// Granular hook toggle off & back on.
+	off, err := agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:   "omp",
+		Component: "hook",
+		Enable:    false,
+		HomeDir:   home,
+	})
+	if err != nil || off.HookInstalled || !off.RuleInstalled || !off.SkillInstalled {
+		t.Fatalf("SetComponent omp hook off: hr=%+v err=%v", off, err)
+	}
+	on, err := agentkit.SetComponent(agentkit.SetComponentOptions{
+		Harness:     "omp",
+		Component:   "hook",
+		Enable:      true,
+		HomeDir:     home,
+		BakguardBin: "/usr/local/bin/bakguard",
+	})
+	if err != nil || !on.HookInstalled {
+		t.Fatalf("SetComponent omp hook on: hr=%+v err=%v", on, err)
+	}
+
+	// Uninstall cleans up BakGuard files while leaving sibling extensions untouched.
+	un, err := agentkit.Uninstall(agentkit.InstallOptions{
+		Harness: "omp",
+		HomeDir: home,
+	})
+	if err != nil {
+		t.Fatalf("Uninstall omp: %v", err)
+	}
+	if un.Results[0].RuleInstalled || un.Results[0].SkillInstalled || un.Results[0].HookInstalled {
+		t.Fatalf("expected omp fully uninstalled, got %+v", un.Results[0])
+	}
+	if _, err := os.Stat(siblingExt); err != nil {
+		t.Fatalf("sibling OMP extension must remain intact: %v", err)
 	}
 }
 

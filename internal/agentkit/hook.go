@@ -42,14 +42,24 @@ type claudePreToolDenyOutput struct {
 	HookSpecificOutput claudeHookSpecificOutput `json:"hookSpecificOutput"`
 }
 
+type ompPreToolInput struct {
+	ToolName string          `json:"toolName"`
+	Input    json.RawMessage `json:"input"`
+}
+
+type ompPreToolBlockOutput struct {
+	Block  bool   `json:"block"`
+	Reason string `json:"reason"`
+}
+
 // EvalPreTool evaluates a PreToolUse hook payload from stdin for the given harness
-// ("antigravity" or "claude") and returns the exact JSON decision bytes.
+// ("antigravity", "claude", or "omp") and returns the exact JSON decision bytes.
 func EvalPreTool(harness string, stdin io.Reader) ([]byte, error) {
 	norm := strings.ToLower(strings.TrimSpace(harness))
 	switch norm {
-	case "antigravity", "claude":
+	case "antigravity", "claude", "omp":
 	default:
-		return nil, fmt.Errorf("unsupported hook harness %q (expected antigravity or claude)", harness)
+		return nil, fmt.Errorf("unsupported hook harness %q (expected antigravity, claude, or omp)", harness)
 	}
 
 	var raw []byte
@@ -70,6 +80,8 @@ func EvalPreTool(harness string, stdin io.Reader) ([]byte, error) {
 		return evalAntigravity(raw)
 	case "claude":
 		return evalClaude(raw)
+	case "omp":
+		return evalOMP(raw)
 	default:
 		return nil, fmt.Errorf("unsupported hook harness %q", harness)
 	}
@@ -190,8 +202,63 @@ func evalClaude(raw []byte) ([]byte, error) {
 	return allowOutput("claude")
 }
 
+func evalOMP(raw []byte) ([]byte, error) {
+	var in ompPreToolInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, fmt.Errorf("parse omp tool_call input: %w", err)
+	}
+
+	toolName := strings.ToLower(strings.TrimSpace(in.ToolName))
+	input := bytes.TrimSpace(in.Input)
+	if toolName == "" || len(input) == 0 || bytes.Equal(input, []byte("null")) {
+		return allowOutput("omp")
+	}
+
+	var denyReason string
+	switch toolName {
+	case "write", "edit", "patch", "multi_edit":
+		var a struct {
+			Path     string `json:"path"`
+			FilePath string `json:"file_path"`
+			Edits    []struct {
+				Path string `json:"path"`
+			} `json:"edits"`
+		}
+		if err := json.Unmarshal(input, &a); err == nil {
+			target := a.Path
+			if target == "" {
+				target = a.FilePath
+			}
+			denyReason = checkLegacyTargetPath(target)
+			if denyReason == "" {
+				for _, ed := range a.Edits {
+					if r := checkLegacyTargetPath(ed.Path); r != "" {
+						denyReason = r
+						break
+					}
+				}
+			}
+		}
+	case "bash":
+		var a struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(input, &a); err == nil {
+			denyReason = checkLegacyShellCommand(a.Command)
+		}
+	}
+
+	if denyReason != "" {
+		return json.Marshal(ompPreToolBlockOutput{
+			Block:  true,
+			Reason: denyReason,
+		})
+	}
+	return allowOutput("omp")
+}
+
 func allowOutput(harness string) ([]byte, error) {
-	if harness == "claude" {
+	if harness == "claude" || harness == "omp" {
 		return []byte("{}"), nil
 	}
 	return json.Marshal(antigravityPreToolOutput{Decision: "allow"})

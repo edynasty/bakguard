@@ -71,7 +71,7 @@ func newAgentInstallCmd(app *appContext) *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&harness, "harness", "antigravity", "target agent harness (antigravity, claude, codex, cursor, opencode, all)")
+	f.StringVar(&harness, "harness", "antigravity", "target agent harness (antigravity, claude, omp, codex, gemini, cursor, opencode, ..., detected, all)")
 	f.BoolVar(&withHook, "with-hook", false, "also install opt-in PreToolUse guardrail hook (backs up existing hook config first)")
 	f.BoolVar(&dryRun, "dry-run", false, "preview installation paths without modifying disk")
 	return cmd
@@ -101,7 +101,7 @@ func newAgentStatusCmd(app *appContext) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&harness, "harness", "all", "target agent harness (antigravity, claude, codex, cursor, opencode, all)")
+	cmd.Flags().StringVar(&harness, "harness", "all", "target agent harness (antigravity, claude, omp, codex, gemini, cursor, opencode, ..., detected, all)")
 	return cmd
 }
 
@@ -147,7 +147,7 @@ func newAgentUninstallCmd(app *appContext) *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&harness, "harness", "antigravity", "target agent harness (antigravity, claude, codex, cursor, opencode, all)")
+	f.StringVar(&harness, "harness", "antigravity", "target agent harness (antigravity, claude, omp, codex, gemini, cursor, opencode, ..., detected, all)")
 	f.BoolVar(&withHook, "with-hook", true, "remove BakGuard hook entry if present")
 	return cmd
 }

@@ -37,6 +37,10 @@ const HARNESS_DESC: Record<string, { zh: string; en: string }> = {
     zh: '~/.gemini/config · 全局规则、Skill 与 PreToolUse 拦截 Hook，零摩擦接管备份。',
     en: '~/.gemini/config · Global rules, Skill, and PreToolUse guardrail hook.',
   },
+  omp: {
+    zh: '~/.omp/agent · 注入 Oh My Pi 规则、Skill 与 tool_call 扩展拦截 Hook。',
+    en: '~/.omp/agent · Rules, Skill, and tool_call extension guardrail for Oh My Pi.',
+  },
   opencode: {
     zh: '~/.config/opencode · 注入 OpenCode 全局规则与 Skill，按用户策略自动路由。',
     en: '~/.config/opencode · Injects OpenCode global rules and BakGuard Skill.',

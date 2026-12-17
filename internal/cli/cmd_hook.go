@@ -32,6 +32,6 @@ func newHookPreToolCmd(_ *appContext) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&harness, "harness", "antigravity", "hook harness format (antigravity or claude)")
+	cmd.Flags().StringVar(&harness, "harness", "antigravity", "hook harness format (antigravity, claude, or omp)")
 	return cmd
 }

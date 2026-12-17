@@ -19,6 +19,7 @@ var allHarnesses = []string{
 	"codex",
 	"gemini",
 	"antigravity",
+	"omp",
 	"opencode",
 	"openclaw",
 	"cursor",
@@ -461,6 +462,16 @@ func buildHarnessSpec(name, home string) (harnessSpec, bool) {
 			skillPath:   filepath.Join(home, ".agents", "skills", SkillDirName, SkillFileName),
 			hookPath:    filepath.Join(home, ".gemini", "config", "hooks.json"),
 		}, true
+	case "omp":
+		return harnessSpec{
+			name:        "omp",
+			displayName: "Oh My Pi (OMP)",
+			detectDir:   filepath.Join(home, ".omp", "agent"),
+			rulePath:    filepath.Join(home, ".omp", "agent", "rules", RuleFileName),
+			ruleContent: OMPRuleMarkdown(),
+			skillPath:   filepath.Join(home, ".omp", "agent", "skills", SkillDirName, SkillFileName),
+			hookPath:    filepath.Join(home, ".omp", "agent", "extensions", OMPExtensionFileName),
+		}, true
 	case "opencode":
 		return harnessSpec{
 			name:        "opencode",
@@ -598,9 +609,52 @@ func installHookConfig(harness, hookPath, bin string) error {
 		return installAntigravityHook(hookPath, bin)
 	case "claude":
 		return installClaudeHook(hookPath, bin)
+	case "omp":
+		return installOMPHook(hookPath, bin)
 	default:
 		return nil
 	}
+}
+
+func installOMPHook(hookPath, bin string) error {
+	binJSON, err := json.Marshal(bin)
+	if err != nil {
+		return err
+	}
+	script := fmt.Sprintf(`// Managed by BakGuard — PreToolUse guardrail extension for Oh My Pi (OMP).
+// Evaluates write/edit/patch/bash tool calls via bakguard hook pre-tool --harness omp.
+import { spawnSync } from "node:child_process";
+
+const BAKGUARD_BIN = %s;
+const GUARDED_TOOLS = new Set(["write", "edit", "multi_edit", "patch", "bash"]);
+
+export default function bakguardGuardrail(pi: any): void {
+  pi.on("tool_call", (event: any) => {
+    try {
+      const toolName = String(event?.toolName ?? "").trim();
+      if (!GUARDED_TOOLS.has(toolName)) return;
+      const payload = JSON.stringify({
+        toolName,
+        input: event?.input ?? {},
+      });
+      const res = spawnSync(BAKGUARD_BIN, ["hook", "pre-tool", "--harness", "omp"], {
+        input: payload,
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      if (res.status !== 0 || !res.stdout) return;
+      const out = JSON.parse(res.stdout.trim());
+      if (out && out.block === true && typeof out.reason === "string" && out.reason.length > 0) {
+        return { block: true, reason: out.reason };
+      }
+    } catch {
+      // Fail open so BakGuard never breaks normal OMP editing.
+    }
+    return undefined;
+  });
+}
+`, string(binJSON))
+	return writeFileAtomic(hookPath, []byte(script), 0o644)
 }
 
 func installAntigravityHook(hookPath, bin string) error {
@@ -764,6 +818,14 @@ func uninstallHookConfig(harness, hookPath string) (bool, error) {
 			return false, err
 		}
 		return true, nil
+	case "omp":
+		if err := os.Remove(hookPath); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -772,6 +834,9 @@ func uninstallHookConfig(harness, hookPath string) (bool, error) {
 func isHookInstalled(harness, hookPath string) bool {
 	if hookPath == "" || !fileExists(hookPath) {
 		return false
+	}
+	if harness == "omp" {
+		return true
 	}
 	root, err := readJSONObjectOrEmpty(hookPath)
 	if err != nil {
