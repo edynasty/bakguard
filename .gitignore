@@ -10,6 +10,7 @@ coverage.out
 # Local runtime data & secrets
 .env
 .env.*
+!.env.oauth.example
 *.key
 *.pem
 *.db
