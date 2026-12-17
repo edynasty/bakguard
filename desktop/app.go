@@ -124,6 +124,11 @@ func (a *App) DeleteSnapshot(id string) error {
 	return a.svc.DeleteSnapshot(a.callCtx(), id)
 }
 
+// DeleteSnapshotWithOptions deletes a snapshot locally and optionally from synced cloud/remote stores.
+func (a *App) DeleteSnapshotWithOptions(req appservice.DeleteSnapshotRequest) (*appservice.DeleteSnapshotResponse, error) {
+	return a.svc.DeleteSnapshotWithOptions(a.callCtx(), req)
+}
+
 // ListConnectorCatalog returns all 12 supported connector specifications.
 func (a *App) ListConnectorCatalog() []appservice.ConnectorTypeSpec {
 	return a.svc.ListConnectorCatalog()

@@ -90,6 +90,7 @@ export function SnapshotsView({
 
   // Modals
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteRemote, setDeleteRemote] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const [showRestore, setShowRestore] = useState(false);
@@ -215,9 +216,15 @@ export function SnapshotsView({
     if (!detail) return;
     setDeleting(true);
     try {
-      await api.deleteSnapshot(detail.manifest.snapshot_id);
+      const res = await api.deleteSnapshot(detail.manifest.snapshot_id, deleteRemote);
       setShowDeleteConfirm(false);
+      setDeleteRemote(false);
       onSelectID('');
+      if (res?.remotes_deleted && res.remotes_deleted.length > 0) {
+        onNotify(t(locale, 'deleteRemoteDoneMsg', { remotes: res.remotes_deleted.join(', ') }));
+      } else {
+        onNotify(t(locale, 'deleteLocalDoneMsg'));
+      }
       onChanged();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -406,7 +413,10 @@ export function SnapshotsView({
                     className="btn btn-danger btn-sm"
                     title={t(locale, 'delete')}
                     aria-label={t(locale, 'delete')}
-                    onClick={() => setShowDeleteConfirm(true)}
+                    onClick={() => {
+                      setDeleteRemote(false);
+                      setShowDeleteConfirm(true);
+                    }}
                   >
                     <TrashIcon size={13} />
                   </button>
@@ -646,22 +656,67 @@ export function SnapshotsView({
 
       {/* Delete Confirm Sheet */}
       {showDeleteConfirm && m && (
-        <div className="sheet-backdrop" onClick={() => setShowDeleteConfirm(false)}>
+        <div
+          className="sheet-backdrop"
+          onClick={() => {
+            if (!deleting) setShowDeleteConfirm(false);
+          }}
+        >
           <div className="sheet sheet-sm" onClick={(e) => e.stopPropagation()} role="dialog">
             <div className="sheet-header">
               <div className="sheet-title">{t(locale, 'deleteConfirmTitle')}</div>
             </div>
-            <div className="sheet-body">
+            <div className="sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13 }}>
                 {t(locale, 'deleteConfirmBody')}
               </p>
-              <div className="mono" style={{ marginTop: 10, color: 'var(--text-tertiary)' }}>
+              <div className="mono" style={{ color: 'var(--text-tertiary)', fontSize: 12 }}>
                 {basename(m.source_path)} · {m.snapshot_id}
               </div>
+
+              {detail && detail.remotes.length > 0 && (
+                <div
+                  className="inset-group"
+                  style={{
+                    borderColor: deleteRemote ? 'rgba(255, 69, 58, 0.35)' : undefined,
+                  }}
+                >
+                  <div className="inset-row" style={{ gap: 12 }}>
+                    <div className="inset-row-label">
+                      <div className="inset-row-title">
+                        {t(locale, 'deleteRemoteToggle', { remotes: detail.remotes.join(', ') })}
+                      </div>
+                      <div
+                        className="inset-row-desc"
+                        style={{ color: deleteRemote ? 'var(--red)' : undefined }}
+                      >
+                        {deleteRemote
+                          ? t(locale, 'deleteRemoteHintOn', { remotes: detail.remotes.join(', ') })
+                          : t(locale, 'deleteRemoteHintOff')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={deleteRemote}
+                      disabled={deleting}
+                      className={`apple-switch ${deleteRemote ? 'checked' : ''}`}
+                      onClick={() => setDeleteRemote((v) => !v)}
+                    >
+                      <span className="apple-switch-knob" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="sheet-footer">
               <div className="sheet-footer-right">
-                <button type="button" className="btn" onClick={() => setShowDeleteConfirm(false)}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={deleting}
+                  onClick={() => setShowDeleteConfirm(false)}
+                >
                   {t(locale, 'cancel')}
                 </button>
                 <button
@@ -670,7 +725,13 @@ export function SnapshotsView({
                   disabled={deleting}
                   onClick={handleDelete}
                 >
-                  {t(locale, 'confirmDelete')}
+                  {deleting
+                    ? t(locale, 'deletingBtn')
+                    : deleteRemote && detail && detail.remotes.length > 0
+                      ? t(locale, 'confirmDeleteBoth')
+                      : detail && detail.remotes.length > 0
+                        ? t(locale, 'confirmDeleteLocal')
+                        : t(locale, 'confirmDelete')}
                 </button>
               </div>
             </div>

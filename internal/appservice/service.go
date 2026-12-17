@@ -703,27 +703,67 @@ func (s *Service) RestoreSnapshot(ctx context.Context, req RestoreSnapshotReques
 
 // DeleteSnapshot removes a snapshot manifest from the local vault and catalog (does not delete remotes).
 func (s *Service) DeleteSnapshot(ctx context.Context, id string) error {
+	_, err := s.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
+		SnapshotID:   id,
+		DeleteRemote: false,
+	})
+	return err
+}
+
+// DeleteSnapshotWithOptions removes a snapshot from the local vault/catalog and, when DeleteRemote
+// is true, also removes its manifest from every synced remote connector so background index pulls
+// will not re-import it. Remote deletions run before local deletion so network failures never leave
+// partial orphaned remote copies silently disappearing from the local catalog.
+func (s *Service) DeleteSnapshotWithOptions(ctx context.Context, req DeleteSnapshotRequest) (*DeleteSnapshotResponse, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	id = strings.TrimSpace(id)
+	id := strings.TrimSpace(req.SnapshotID)
 	if id == "" {
-		return errors.New("snapshot id is required")
+		return nil, errors.New("snapshot id is required")
 	}
-	_, _, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	cfg, paths, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer cleanup()
 
-	m, _, _, err := cat.GetSnapshot(id)
+	m, _, remotes, err := cat.GetSnapshot(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+
+	resp := &DeleteSnapshotResponse{
+		SnapshotID: id,
+	}
+
+	if req.DeleteRemote && len(remotes) > 0 {
+		for _, remoteName := range remotes {
+			rc, ok := cfg.GetRemote(remoteName)
+			if !ok {
+				continue
+			}
+			remoteRepo, closeFn, openErr := s.openRemoteRepo(ctx, rc, paths, false)
+			if openErr != nil {
+				return nil, fmt.Errorf("delete remote %q: %w", remoteName, openErr)
+			}
+			delErr := remoteRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID)
+			closeFn()
+			if delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				return nil, fmt.Errorf("delete remote %q manifest %s: %w", remoteName, m.SnapshotID, delErr)
+			}
+			resp.RemotesDeleted = append(resp.RemotesDeleted, remoteName)
+		}
+	}
+
 	if err := localRepo.DeleteManifest(ctx, m.HostID, m.SnapshotID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+		return nil, err
 	}
-	return cat.DeleteSnapshot(id)
+	if err := cat.DeleteSnapshot(id); err != nil {
+		return nil, err
+	}
+	resp.LocalDeleted = true
+	return resp, nil
 }
 
 // ScanLegacy scans a directory read-only for scattered legacy backup files.

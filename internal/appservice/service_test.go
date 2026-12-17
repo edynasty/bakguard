@@ -341,3 +341,80 @@ func TestScanAndAdoptLegacy(t *testing.T) {
 		t.Fatalf("expected adopted bak file to be pruned, stat err=%v", err)
 	}
 }
+
+func TestDeleteSnapshotWithRemoteOption(t *testing.T) {
+	root, svc := setupIsolatedEnv(t)
+	ctx := context.Background()
+
+	if _, err := svc.InitVault(ctx, InitVaultRequest{Encrypt: true}); err != nil {
+		t.Fatalf("InitVault: %v", err)
+	}
+
+	remoteDir := filepath.Join(root, "cloud-remote")
+	if err := os.MkdirAll(remoteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveConnector(ctx, ConnectorSaveRequest{
+		Name:     "mock-cloud",
+		Type:     "local",
+		Path:     remoteDir,
+		Encrypt:  true,
+		AutoSync: true,
+		InitRepo: true,
+	}); err != nil {
+		t.Fatalf("SaveConnector: %v", err)
+	}
+
+	f1 := filepath.Join(root, "one.conf")
+	f2 := filepath.Join(root, "two.conf")
+	if err := os.WriteFile(f1, []byte("one=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("two=2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{Path: f1, Reason: "local-only delete test", AutoSync: true})
+	if err != nil {
+		t.Fatalf("SaveSnapshot 1: %v", err)
+	}
+	s2, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{Path: f2, Reason: "remote delete test", AutoSync: true})
+	if err != nil {
+		t.Fatalf("SaveSnapshot 2: %v", err)
+	}
+
+	// 1. Delete s1 locally only -> remote still has it and pull-index restores it.
+	res1, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
+		SnapshotID:   s1.Manifest.SnapshotID,
+		DeleteRemote: false,
+	})
+	if err != nil {
+		t.Fatalf("DeleteSnapshotWithOptions(local): %v", err)
+	}
+	if !res1.LocalDeleted || len(res1.RemotesDeleted) != 0 {
+		t.Fatalf("unexpected local delete result: %+v", res1)
+	}
+
+	// 2. Delete s2 locally AND on remote -> remote manifest is gone, pull-index will NOT re-import s2.
+	res2, err := svc.DeleteSnapshotWithOptions(ctx, DeleteSnapshotRequest{
+		SnapshotID:   s2.Manifest.SnapshotID,
+		DeleteRemote: true,
+	})
+	if err != nil {
+		t.Fatalf("DeleteSnapshotWithOptions(remote): %v", err)
+	}
+	if !res2.LocalDeleted || len(res2.RemotesDeleted) != 1 || res2.RemotesDeleted[0] != "mock-cloud" {
+		t.Fatalf("unexpected remote delete result: %+v", res2)
+	}
+
+	// Run pull-index: s1 comes back from mock-cloud, s2 stays deleted!
+	if _, err := svc.SyncConnector(ctx, SyncRequest{Remote: "mock-cloud", Direction: "pull", PullIndex: true}); err != nil {
+		t.Fatalf("SyncConnector pull-index: %v", err)
+	}
+	if _, err := svc.GetSnapshot(ctx, s1.Manifest.SnapshotID); err != nil {
+		t.Fatalf("expected s1 to be re-indexed from remote after local-only delete, err=%v", err)
+	}
+	if _, err := svc.GetSnapshot(ctx, s2.Manifest.SnapshotID); err == nil {
+		t.Fatal("expected s2 to remain deleted after DeleteRemote=true and pull-index")
+	}
+}

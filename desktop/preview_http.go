@@ -126,6 +126,12 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, app.DeleteSnapshot(req.ID)
+	case "DeleteSnapshotWithOptions":
+		var req appservice.DeleteSnapshotRequest
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.DeleteSnapshotWithOptions(req)
 	case "ListConnectorCatalog":
 		return app.ListConnectorCatalog(), nil
 	case "DetectCloudAdapters":

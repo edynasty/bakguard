@@ -489,3 +489,9 @@ export interface DaemonLogsResponse {
   log_path: string;
   content: string;
 }
+
+export interface DeleteSnapshotResponse {
+  snapshot_id: string;
+  local_deleted: boolean;
+  remotes_deleted?: string[];
+}

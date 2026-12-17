@@ -11,6 +11,7 @@ import type {
   ConnectorView,
   DaemonLogsResponse,
   DaemonStatus,
+  DeleteSnapshotResponse,
   DiffResult,
   HarnessResult,
   ListSnapshotsResponse,
@@ -110,7 +111,12 @@ export const api = {
     mirror: boolean;
     no_safety_backup: boolean;
   }) => invoke<RestoreResult>('RestoreSnapshot', [req], req),
-  deleteSnapshot: (id: string) => invoke<void>('DeleteSnapshot', [id], { id }),
+  deleteSnapshot: (id: string, deleteRemote = false) =>
+    invoke<DeleteSnapshotResponse>(
+      'DeleteSnapshotWithOptions',
+      [{ snapshot_id: id, delete_remote: deleteRemote }],
+      { snapshot_id: id, delete_remote: deleteRemote },
+    ),
 
   listConnectorCatalog: () => invoke<ConnectorTypeSpec[]>('ListConnectorCatalog', []),
   detectCloudAdapters: () => invoke<CloudAdapterEnv>('DetectCloudAdapters', []),

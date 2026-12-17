@@ -106,6 +106,19 @@ type RestoreSnapshotRequest struct {
 	NoSafetyBackup bool   `json:"no_safety_backup"`
 }
 
+// DeleteSnapshotRequest removes a snapshot locally and optionally deletes its manifest from synced remotes.
+type DeleteSnapshotRequest struct {
+	SnapshotID   string `json:"snapshot_id"`
+	DeleteRemote bool   `json:"delete_remote"`
+}
+
+// DeleteSnapshotResponse summarizes local and optional remote deletion results.
+type DeleteSnapshotResponse struct {
+	SnapshotID     string   `json:"snapshot_id"`
+	LocalDeleted   bool     `json:"local_deleted"`
+	RemotesDeleted []string `json:"remotes_deleted,omitempty"`
+}
+
 // ConnectorTypeSpec describes one supported connector backend in the Connectors Gallery.
 type ConnectorTypeSpec struct {
 	Type               string `json:"type"`
