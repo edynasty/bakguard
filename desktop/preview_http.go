@@ -221,6 +221,8 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.QuickCloudConnect(req)
+	case "CancelQuickAuth":
+		return app.CancelQuickAuth(), nil
 	case "InstallAuthEngine":
 		return app.InstallAuthEngine()
 	case "AuthConnectorLogin":

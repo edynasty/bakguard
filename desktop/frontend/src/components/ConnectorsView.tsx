@@ -419,6 +419,16 @@ export function ConnectorsView({
     setWizardOpen(true);
   };
 
+  const handleCancelQuickAuth = async () => {
+    try {
+      await api.cancelQuickAuth();
+    } catch {
+      // ignore if already settled
+    }
+    onClearAuthPrompt();
+    setQuickAuthorizing(false);
+  };
+
   const handleQuickCloudAuth = async () => {
     if (!['gdrive', 'onedrive', 'dropbox'].includes(selectedProvider)) return;
     setQuickAuthorizing(true);
@@ -956,8 +966,12 @@ export function ConnectorsView({
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"
-                disabled={quickAuthorizing}
-                onClick={() => setWizardOpen(false)}
+                onClick={() => {
+                  if (quickAuthorizing) {
+                    void handleCancelQuickAuth();
+                  }
+                  setWizardOpen(false);
+                }}
               >
                 <CloseIcon size={16} />
               </button>
@@ -1580,8 +1594,13 @@ export function ConnectorsView({
                 <button
                   type="button"
                   className="btn"
-                  disabled={quickAuthorizing}
-                  onClick={() => setWizardOpen(false)}
+                  onClick={() => {
+                    if (quickAuthorizing) {
+                      void handleCancelQuickAuth();
+                    } else {
+                      setWizardOpen(false);
+                    }
+                  }}
                 >
                   {t(locale, 'cancel')}
                 </button>
@@ -1665,6 +1684,17 @@ export function ConnectorsView({
                 <div style={{ fontSize: 12, color: 'var(--text-tertiary)', textAlign: 'center' }}>
                   {t(locale, 'oauthWaiting')}
                 </div>
+              </div>
+            </div>
+            <div className="sheet-footer">
+              <div className="sheet-footer-right">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleCancelQuickAuth()}
+                >
+                  {t(locale, 'cancel')}
+                </button>
               </div>
             </div>
           </div>

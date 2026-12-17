@@ -141,6 +141,7 @@ export const api = {
   getLocationQuota: (name: string) => invoke<LocationQuota>('GetLocationQuota', [name], { name }),
   quickCloudConnect: (req: QuickCloudConnectRequest) =>
     invoke<QuickCloudConnectResponse>('QuickCloudConnect', [req], req),
+  cancelQuickAuth: () => invoke<boolean>('CancelQuickAuth', []),
   installAuthEngine: () => invoke<CloudAdapterEnv>('InstallAuthEngine', []),
   authConnectorLogin: (name: string) =>
     invoke<ConnectorAuthStatus>('AuthConnectorLogin', [name], { name }),

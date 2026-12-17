@@ -208,6 +208,11 @@ func (a *App) QuickCloudConnect(req appservice.QuickCloudConnectRequest) (*appse
 	return a.svc.QuickCloudConnect(a.callCtx(), req)
 }
 
+// CancelQuickAuth cancels an in-flight browser OAuth flow and releases the localhost callback port.
+func (a *App) CancelQuickAuth() bool {
+	return a.svc.CancelQuickAuth()
+}
+
 // InstallAuthEngine installs the cloud OAuth helper (rclone) via Homebrew on macOS.
 func (a *App) InstallAuthEngine() (*appservice.CloudAdapterEnv, error) {
 	return a.svc.InstallAuthEngine(a.callCtx())

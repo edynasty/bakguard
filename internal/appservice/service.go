@@ -44,6 +44,10 @@ type Service struct {
 	onAuthPrompt   func(ev AuthPromptEvent)
 
 	opMu sync.Mutex
+
+	quickAuthMu     sync.Mutex
+	quickAuthCancel context.CancelFunc
+	quickAuthGen    uint64
 }
 
 // New constructs a Service using standard XDG/BakGuard paths unless overridden.
