@@ -348,3 +348,10 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	}
 	return nil
 }
+
+// ToggleMaximize toggles window zoom/maximize (standard macOS titlebar double-click behavior).
+func (a *App) ToggleMaximize() {
+	if a.wailsStarted && a.ctx != nil {
+		wailsruntime.WindowToggleMaximise(a.ctx)
+	}
+}

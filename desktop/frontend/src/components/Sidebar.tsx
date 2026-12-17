@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { handleTitlebarDoubleClick } from '../api';
 import { t } from '../i18n';
 import type { ConnectorTestResponse, ConnectorView, Locale, NavTab, ThemeMode } from '../types';
 import {
@@ -86,9 +87,9 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-traffic-clearance drag-region" />
+      <div className="sidebar-traffic-clearance drag-region" onDoubleClick={handleTitlebarDoubleClick} />
 
-      <div className="sidebar-brand drag-region">
+      <div className="sidebar-brand drag-region" onDoubleClick={handleTitlebarDoubleClick}>
         <div className="brand-mark">
           <ShieldCheckIcon size={17} />
         </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from './api';
+import { api, handleTitlebarDoubleClick } from './api';
 import { AgentsView } from './components/AgentsView';
 import { ConnectorsView } from './components/ConnectorsView';
 import { PlusIcon, RefreshIcon, SearchIcon, SparkleIcon } from './components/Icons';
@@ -295,7 +295,7 @@ export function App() {
       />
 
       <main className="main-area">
-        <header className="toolbar drag-region">
+        <header className="toolbar drag-region" onDoubleClick={handleTitlebarDoubleClick}>
           <div className="toolbar-title-group">
             <span className="toolbar-title">{tabTitles[activeTab]}</span>
             {overview && (

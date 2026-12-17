@@ -40,6 +40,7 @@ declare global {
     runtime?: {
       EventsOn?: (eventName: string, callback: (...data: unknown[]) => void) => () => void;
       BrowserOpenURL?: (url: string) => void;
+      WindowToggleMaximise?: () => void;
     };
   }
 }
@@ -194,6 +195,16 @@ export const api = {
     }
     window.open(url, '_blank', 'noopener,noreferrer');
   },
+  toggleWindowMaximize: async (): Promise<void> => {
+    if (typeof window.runtime?.WindowToggleMaximise === 'function') {
+      window.runtime.WindowToggleMaximise();
+      return;
+    }
+    const wails = getWailsApp();
+    if (wails && typeof wails.ToggleMaximize === 'function') {
+      await wails.ToggleMaximize();
+    }
+  },
   onAuthPrompt: (cb: (ev: AuthPromptEvent) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn('auth:prompt', (data) => {
@@ -205,3 +216,11 @@ export const api = {
     return () => {};
   },
 };
+
+export function handleTitlebarDoubleClick(e: { target: EventTarget | null }): void {
+  const el = e.target instanceof Element ? e.target : null;
+  if (el?.closest('.no-drag, button, input, textarea, select, a, [role="button"]')) {
+    return;
+  }
+  void api.toggleWindowMaximize();
+}
