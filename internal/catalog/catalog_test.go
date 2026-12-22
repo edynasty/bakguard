@@ -472,3 +472,89 @@ func TestConcurrentOpenFreshAndExisting(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestConcurrentOpenCloseChurn(t *testing.T) {
+	const (
+		writers    = 8
+		readers    = 8
+		iterations = 10
+	)
+	dbPath := filepath.Join(t.TempDir(), "churn.db")
+	baseTime := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+
+	start := make(chan struct{})
+	errCh := make(chan error, writers*iterations+readers*iterations)
+	var wg sync.WaitGroup
+
+	for w := range writers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			for i := range iterations {
+				cat, err := catalog.Open(dbPath)
+				if err != nil {
+					errCh <- fmt.Errorf("writer %d iter %d Open: %w", id, i, err)
+					return
+				}
+				m := &cas.ManifestV1{
+					SchemaVersion:  cas.SchemaVersion,
+					SnapshotID:     fmt.Sprintf("01CHURN%04d%015d", id, i),
+					CreatedAt:      baseTime.Add(time.Duration(id*100+i) * time.Second),
+					HostID:         "host-churn",
+					SourcePath:     fmt.Sprintf("/work/w-%d-%d.txt", id, i),
+					SourceType:     "file",
+					RetentionClass: cas.RetentionWorking,
+					ContentHash:    "sha256:" + strings.Repeat("d", 64),
+					TotalSize:      128,
+					FileCount:      1,
+				}
+				if err := cat.UpsertSnapshot(m, true); err != nil {
+					_ = cat.Close()
+					errCh <- fmt.Errorf("writer %d iter %d UpsertSnapshot: %w", id, i, err)
+					return
+				}
+				if err := cat.Close(); err != nil {
+					errCh <- fmt.Errorf("writer %d iter %d Close: %w", id, i, err)
+					return
+				}
+			}
+		}(w)
+	}
+
+	for r := range readers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			for i := range iterations {
+				cat, err := catalog.Open(dbPath)
+				if err != nil {
+					errCh <- fmt.Errorf("reader %d iter %d Open: %w", id, i, err)
+					return
+				}
+				if _, err := cat.Stats(); err != nil {
+					_ = cat.Close()
+					errCh <- fmt.Errorf("reader %d iter %d Stats: %w", id, i, err)
+					return
+				}
+				if _, err := cat.Find(catalog.FindQuery{Limit: 10}); err != nil {
+					_ = cat.Close()
+					errCh <- fmt.Errorf("reader %d iter %d Find: %w", id, i, err)
+					return
+				}
+				if err := cat.Close(); err != nil {
+					errCh <- fmt.Errorf("reader %d iter %d Close: %w", id, i, err)
+					return
+				}
+			}
+		}(r)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("%v", err)
+	}
+}

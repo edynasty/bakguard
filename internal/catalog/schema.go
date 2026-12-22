@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const currentSchemaVersion = 1
@@ -86,7 +87,38 @@ CREATE VIRTUAL TABLE IF NOT EXISTS snapshots_fts USING fts5(
 );
 `
 
+const initBusyMaxAttempts = 25
+
+func isTransientBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy")
+}
+
 func initDatabase(db *sql.DB) error {
+	var lastErr error
+	for attempt := range initBusyMaxAttempts {
+		lastErr = initDatabaseOnce(db)
+		if lastErr == nil {
+			return nil
+		}
+		if !isTransientBusyError(lastErr) || attempt == initBusyMaxAttempts-1 {
+			return lastErr
+		}
+		delay := time.Duration(attempt+1) * 15 * time.Millisecond
+		if delay > 200*time.Millisecond {
+			delay = 200 * time.Millisecond
+		}
+		time.Sleep(delay)
+	}
+	return lastErr
+}
+
+func initDatabaseOnce(db *sql.DB) error {
 	// Configure busy_timeout first so any subsequent WAL switch or schema migration waits cleanly.
 	for _, pragma := range []string{
 		"PRAGMA busy_timeout=15000;",

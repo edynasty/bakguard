@@ -63,6 +63,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSnapshotID, setSelectedSnapshotID] = useState('');
   const [refreshToken, setRefreshToken] = useState(0);
+  const [listRefreshToken, setListRefreshToken] = useState(0);
 
   const [newBackupOpen, setNewBackupOpen] = useState(false);
   const [newBackupPickMode, setNewBackupPickMode] = useState<'file' | 'folder' | null>(null);
@@ -157,9 +158,10 @@ export function App() {
   }, []);
 
   const lastSoftRefreshRef = useRef(0);
+  const lastOverviewSigRef = useRef('');
 
   const loadData = useCallback(
-    async (options?: { skipQuotas?: boolean }) => {
+    async (options?: { skipQuotas?: boolean; fromRefreshToken?: boolean }) => {
       try {
         const [ov, cat, env, dSt] = await Promise.all([
           api.getOverview(),
@@ -174,6 +176,11 @@ export function App() {
           })),
           api.getDaemonStatus().catch(() => null),
         ]);
+        const nextSig = `${ov.stats.snapshot_count}:${ov.stats.local_snapshot_count}:${ov.stats.remote_only_count}:${ov.recent_snapshots?.[0]?.snapshot_id || ''}`;
+        if (!options?.fromRefreshToken && lastOverviewSigRef.current && lastOverviewSigRef.current !== nextSig) {
+          setListRefreshToken((n) => n + 1);
+        }
+        lastOverviewSigRef.current = nextSig;
         setOverview(ov);
         setCatalog(cat || []);
         setCloudEnv(env);
@@ -194,7 +201,7 @@ export function App() {
   );
 
   useEffect(() => {
-    void loadData();
+    void loadData({ fromRefreshToken: true });
   }, [loadData, refreshToken]);
 
   // Keep sidebar & overview counts live when switching tabs or refocusing the window
@@ -585,7 +592,7 @@ export function App() {
             searchQuery={searchQuery}
             selectedID={selectedSnapshotID}
             onSelectID={setSelectedSnapshotID}
-            refreshToken={refreshToken}
+            refreshToken={refreshToken + listRefreshToken}
             syncProgress={daemonStatus?.progress ?? null}
             onChanged={handleRefreshAll}
             onTotalCountSync={handleTotalCountSync}
