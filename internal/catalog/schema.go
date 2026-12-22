@@ -1,8 +1,10 @@
 package catalog
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 const currentSchemaVersion = 1
@@ -85,13 +87,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS snapshots_fts USING fts5(
 `
 
 func initDatabase(db *sql.DB) error {
+	// Configure busy_timeout first so any subsequent WAL switch or schema migration waits cleanly.
 	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
 		"PRAGMA busy_timeout=15000;",
+		"PRAGMA foreign_keys=ON;",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			return fmt.Errorf("exec %s: %w", pragma, err)
+		}
+	}
+
+	var journalMode string
+	if err := db.QueryRow("PRAGMA journal_mode;").Scan(&journalMode); err != nil {
+		return fmt.Errorf("read journal_mode: %w", err)
+	}
+	if !strings.EqualFold(journalMode, "wal") && !strings.EqualFold(journalMode, "memory") {
+		if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
+			return fmt.Errorf("exec PRAGMA journal_mode=WAL;: %w", err)
 		}
 	}
 
@@ -102,21 +114,52 @@ func initDatabase(db *sql.DB) error {
 	if version > currentSchemaVersion {
 		return fmt.Errorf("unsupported catalog schema version %d (want <= %d)", version, currentSchemaVersion)
 	}
+	if version == currentSchemaVersion {
+		return nil
+	}
 
-	tx, err := db.Begin()
+	// Acquire a write lock upfront via BEGIN IMMEDIATE so concurrent opens queue on busy_timeout
+	// instead of triggering SQLite's deferred SHARED->RESERVED deadlock error.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
 	if err != nil {
+		return fmt.Errorf("acquire connection for schema migration: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE;"); err != nil {
 		return fmt.Errorf("begin schema migration: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK;")
+		}
+	}()
 
-	if _, err := tx.Exec(schemaDDL); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&version); err != nil {
+		return fmt.Errorf("re-read user_version: %w", err)
+	}
+	if version > currentSchemaVersion {
+		return fmt.Errorf("unsupported catalog schema version %d (want <= %d)", version, currentSchemaVersion)
+	}
+	if version == currentSchemaVersion {
+		if _, err := conn.ExecContext(ctx, "COMMIT;"); err != nil {
+			return fmt.Errorf("commit noop schema migration: %w", err)
+		}
+		committed = true
+		return nil
+	}
+
+	if _, err := conn.ExecContext(ctx, schemaDDL); err != nil {
 		return fmt.Errorf("apply schema DDL: %w", err)
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d;", currentSchemaVersion)); err != nil {
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d;", currentSchemaVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if _, err := conn.ExecContext(ctx, "COMMIT;"); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}
+	committed = true
 	return nil
 }

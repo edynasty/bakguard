@@ -2,8 +2,10 @@ package catalog_test
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,5 +334,141 @@ func TestCatalogFindHostPrefixEscapingAndLimit(t *testing.T) {
 	}
 	if len(resSlash) != 1 || resSlash[0].SnapshotID != "01HOSTPREFIX00000000000006" {
 		t.Fatalf("Find(HostPrefix=%q) = %+v, want [06]", `host\a`, resSlash)
+	}
+}
+
+func TestConcurrentOpenFreshAndExisting(t *testing.T) {
+	const workers = 16
+
+	// 1. Fresh DB race: all workers open a brand-new database simultaneously.
+	freshPath := filepath.Join(t.TempDir(), "fresh.db")
+	startFresh := make(chan struct{})
+	freshErrs := make(chan error, workers)
+	var freshWG sync.WaitGroup
+	for range workers {
+		freshWG.Add(1)
+		go func() {
+			defer freshWG.Done()
+			<-startFresh
+			cat, err := catalog.Open(freshPath)
+			if err != nil {
+				freshErrs <- fmt.Errorf("fresh Open: %w", err)
+				return
+			}
+			if err := cat.Close(); err != nil {
+				freshErrs <- fmt.Errorf("fresh Close: %w", err)
+			}
+		}()
+	}
+	close(startFresh)
+	freshWG.Wait()
+	close(freshErrs)
+	for err := range freshErrs {
+		t.Errorf("%v", err)
+	}
+
+	// 2. Existing DB concurrent open + read while a writer actively updates snapshots and remotes.
+	existingPath := filepath.Join(t.TempDir(), "existing.db")
+	writerCat, err := catalog.Open(existingPath)
+	if err != nil {
+		t.Fatalf("Open existing: %v", err)
+	}
+	defer func() { _ = writerCat.Close() }()
+
+	baseTime := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
+	seed := &cas.ManifestV1{
+		SchemaVersion:  cas.SchemaVersion,
+		SnapshotID:     "01CONCURRENT00000000000000",
+		CreatedAt:      baseTime,
+		HostID:         "host-1",
+		SourcePath:     "/work/seed.txt",
+		SourceType:     "file",
+		RetentionClass: cas.RetentionWorking,
+		ContentHash:    "sha256:" + strings.Repeat("b", 64),
+		TotalSize:      42,
+		FileCount:      1,
+	}
+	if err := writerCat.UpsertSnapshot(seed, true); err != nil {
+		t.Fatalf("seed UpsertSnapshot: %v", err)
+	}
+
+	stopWriter := make(chan struct{})
+	writerErr := make(chan error, 1)
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopWriter:
+				return
+			default:
+			}
+			m := &cas.ManifestV1{
+				SchemaVersion:  cas.SchemaVersion,
+				SnapshotID:     fmt.Sprintf("01CONCURRENTWR%012d", i),
+				CreatedAt:      baseTime.Add(time.Duration(i+1) * time.Second),
+				HostID:         "host-1",
+				SourcePath:     fmt.Sprintf("/work/file-%d.txt", i),
+				SourceType:     "file",
+				RetentionClass: cas.RetentionWorking,
+				ContentHash:    "sha256:" + strings.Repeat("c", 64),
+				TotalSize:      100,
+				FileCount:      1,
+			}
+			if err := writerCat.UpsertSnapshot(m, true); err != nil {
+				writerErr <- fmt.Errorf("writer UpsertSnapshot(%d): %w", i, err)
+				return
+			}
+			if err := writerCat.MarkRemote(m.SnapshotID, "google-drive", baseTime.Add(time.Duration(i+1)*time.Second)); err != nil {
+				writerErr <- fmt.Errorf("writer MarkRemote(%d): %w", i, err)
+				return
+			}
+		}
+	}()
+
+	startReaders := make(chan struct{})
+	readErrs := make(chan error, workers*5)
+	var readWG sync.WaitGroup
+	for w := range workers {
+		readWG.Add(1)
+		go func(id int) {
+			defer readWG.Done()
+			<-startReaders
+			for iter := range 5 {
+				cat, err := catalog.Open(existingPath)
+				if err != nil {
+					readErrs <- fmt.Errorf("worker %d iter %d Open: %w", id, iter, err)
+					return
+				}
+				if _, err := cat.Stats(); err != nil {
+					_ = cat.Close()
+					readErrs <- fmt.Errorf("worker %d iter %d Stats: %w", id, iter, err)
+					return
+				}
+				if _, err := cat.Find(catalog.FindQuery{Limit: 10}); err != nil {
+					_ = cat.Close()
+					readErrs <- fmt.Errorf("worker %d iter %d Find: %w", id, iter, err)
+					return
+				}
+				if err := cat.Close(); err != nil {
+					readErrs <- fmt.Errorf("worker %d iter %d Close: %w", id, iter, err)
+					return
+				}
+			}
+		}(w)
+	}
+	close(startReaders)
+	readWG.Wait()
+	close(stopWriter)
+	writerWG.Wait()
+	close(readErrs)
+	close(writerErr)
+
+	for err := range writerErr {
+		t.Errorf("%v", err)
+	}
+	for err := range readErrs {
+		t.Errorf("%v", err)
 	}
 }
