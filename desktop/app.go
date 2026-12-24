@@ -391,3 +391,15 @@ func (a *App) ToggleMaximize() {
 		wailsruntime.WindowToggleMaximise(a.ctx)
 	}
 }
+
+// SetAppIconTheme switches the live macOS Dock icon between light and dark variants.
+func (a *App) SetAppIconTheme(dark bool) {
+	if !a.wailsStarted {
+		return
+	}
+	if dark {
+		setPlatformDockIcon(appIconDark)
+	} else {
+		setPlatformDockIcon(appIcon)
+	}
+}

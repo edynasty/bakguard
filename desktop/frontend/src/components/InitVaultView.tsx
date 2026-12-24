@@ -1,18 +1,20 @@
 import { useState } from 'react';
 import { api, isWailsRuntime } from '../api';
-import appIcon from '../assets/appicon.png';
+import appIconDark from '../assets/appicon-dark.png';
+import appIconLight from '../assets/appicon.png';
 import { t } from '../i18n';
 import type { Locale, OverviewResponse } from '../types';
 import { FolderIcon } from './Icons';
 
 interface Props {
   locale: Locale;
+  resolvedTheme: 'light' | 'dark';
   defaultVaultPath: string;
   onInitialized: (overview: OverviewResponse) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export function InitVaultView({ locale, defaultVaultPath, onInitialized, onNotify }: Props) {
+export function InitVaultView({ locale, resolvedTheme, defaultVaultPath, onInitialized, onNotify }: Props) {
   const [vaultPath, setVaultPath] = useState(defaultVaultPath);
   const [encrypt, setEncrypt] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -39,7 +41,12 @@ export function InitVaultView({ locale, defaultVaultPath, onInitialized, onNotif
       <div className="init-card no-drag">
         <div className="init-hero">
           <div className="init-hero-icon">
-            <img src={appIcon} alt="BakGuard" className="init-hero-icon-img" draggable={false} />
+            <img
+              src={resolvedTheme === 'dark' ? appIconDark : appIconLight}
+              alt="BakGuard"
+              className="init-hero-icon-img"
+              draggable={false}
+            />
           </div>
           <h1>{t(locale, 'initTitle')}</h1>
           <p>{t(locale, 'initSubtitle')}</p>

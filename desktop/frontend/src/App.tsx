@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, handleTitlebarDoubleClick } from './api';
+import appIconDark from './assets/appicon-dark.png';
+import appIconLight from './assets/appicon.png';
 import { AgentsView } from './components/AgentsView';
 import { ConnectorsView } from './components/ConnectorsView';
 import { PlusIcon, RefreshIcon, SearchIcon, SparkleIcon } from './components/Icons';
@@ -93,6 +95,11 @@ export function App() {
       const next = resolveTheme(theme);
       setResolvedTheme(next);
       document.documentElement.setAttribute('data-theme', next);
+      void api.setAppIconTheme(next === 'dark').catch(() => {});
+      const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (link) {
+        link.href = next === 'dark' ? appIconDark : appIconLight;
+      }
     };
     apply();
     if (theme === 'system') {
@@ -376,6 +383,7 @@ export function App() {
       <>
         <InitVaultView
           locale={locale}
+          resolvedTheme={resolvedTheme}
           defaultVaultPath={overview.vault_path}
           onInitialized={(ov) => {
             setOverview(ov);

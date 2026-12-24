@@ -317,6 +317,8 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.GetDaemonLogs(req.Lines)
+	case "SetAppIconTheme":
+		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown preview api method %q", method)
 	}

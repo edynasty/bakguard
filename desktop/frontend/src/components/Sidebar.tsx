@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { handleTitlebarDoubleClick } from '../api';
-import appIcon from '../assets/appicon.png';
+import appIconDark from '../assets/appicon-dark.png';
+import appIconLight from '../assets/appicon.png';
 import { t } from '../i18n';
 import type { ConnectorTestResponse, ConnectorView, Locale, NavTab, ThemeMode } from '../types';
 import {
@@ -91,7 +92,12 @@ export function Sidebar({
 
       <div className="sidebar-brand drag-region" onDoubleClick={handleTitlebarDoubleClick}>
         <div className="brand-mark">
-          <img src={appIcon} alt="BakGuard" className="brand-mark-img" draggable={false} />
+          <img
+            src={resolvedTheme === 'dark' ? appIconDark : appIconLight}
+            alt="BakGuard"
+            className="brand-mark-img"
+            draggable={false}
+          />
         </div>
         <div>
           <div className="brand-title">{t(locale, 'appName')}</div>

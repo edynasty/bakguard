@@ -231,6 +231,12 @@ export const api = {
       await wails.ToggleMaximize();
     }
   },
+  setAppIconTheme: async (dark: boolean): Promise<void> => {
+    const wails = getWailsApp();
+    if (wails && typeof wails.SetAppIconTheme === 'function') {
+      await wails.SetAppIconTheme(dark);
+    }
+  },
   onAuthPrompt: (cb: (ev: AuthPromptEvent) => void): (() => void) => {
     if (window.runtime?.EventsOn) {
       return window.runtime.EventsOn('auth:prompt', (data) => {

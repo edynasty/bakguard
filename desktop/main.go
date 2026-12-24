@@ -22,6 +22,9 @@ var assets embed.FS
 //go:embed build/appicon.png
 var appIcon []byte
 
+//go:embed build/appicon-dark.png
+var appIconDark []byte
+
 // isCLISubcommandInvocation reports whether argv invokes a CLI subcommand
 // (e.g. "hook", "check", "save") rather than launching the desktop GUI
 // (which receives no args, desktop flags like --preview-http/--config,
