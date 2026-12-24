@@ -1010,3 +1010,65 @@ func TestGCZeroModTimeRespectsGraceAndStatFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestDiffSnapshotsFileAndDir(t *testing.T) {
+	ctx := context.Background()
+	st, err := local.New("local", "local", t.TempDir())
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	repo, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: false})
+	if err != nil {
+		t.Fatalf("InitRepo: %v", err)
+	}
+	cat, err := catalog.Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatalf("catalog.Open: %v", err)
+	}
+	defer func() { _ = cat.Close() }()
+	eng := &snapshot.Engine{Repo: repo, Catalog: cat, HostID: "mac-diff"}
+
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "a.txt")
+	f2 := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(f1, []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("removed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v1, err := eng.Save(ctx, snapshot.SaveOptions{Path: dir, Reason: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(f1, []byte("line1\nline2-updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(f2)
+	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("added\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := eng.Save(ctx, snapshot.SaveOptions{Path: dir, Reason: "v2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := eng.DiffSnapshots(ctx, v1.SnapshotID, v2.SnapshotID)
+	if err != nil {
+		t.Fatalf("DiffSnapshots: %v", err)
+	}
+	if !res.HasChanges || len(res.Entries) != 3 {
+		t.Fatalf("unexpected DiffSnapshots result: %+v", res)
+	}
+	statuses := map[string]snapshot.DiffStatus{}
+	for _, ent := range res.Entries {
+		statuses[ent.RelPath] = ent.Status
+		if ent.RelPath == "a.txt" && !strings.Contains(ent.UnifiedDiff, "+line2-updated") {
+			t.Fatalf("expected unified diff for a.txt, got %q", ent.UnifiedDiff)
+		}
+	}
+	if statuses["a.txt"] != snapshot.DiffModified || statuses["b.txt"] != snapshot.DiffMissing || statuses["c.txt"] != snapshot.DiffExtra {
+		t.Fatalf("unexpected statuses: %+v", statuses)
+	}
+}

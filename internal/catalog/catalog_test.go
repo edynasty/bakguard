@@ -193,7 +193,11 @@ func TestCatalogFTS5SearchAndRemoteOnly(t *testing.T) {
 	}
 
 	// Filter queries.
-	res, err := cat.Find(catalog.FindQuery{PathPrefix: "/Users/tang/aio"})
+	res, err := cat.Find(catalog.FindQuery{SourcePath: m1.SourcePath})
+	if err != nil || len(res) != 1 || res[0].SnapshotID != m1.SnapshotID {
+		t.Fatalf("Find SourcePath = (%+v, %v), want [m1]", res, err)
+	}
+	res, err = cat.Find(catalog.FindQuery{PathPrefix: "/Users/tang/aio"})
 	if err != nil || len(res) != 2 {
 		t.Fatalf("Find PathPrefix = (%d, %v), want 2", len(res), err)
 	}

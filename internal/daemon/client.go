@@ -175,6 +175,7 @@ func CombinedStatus(ctx context.Context, cfg *config.Config, paths config.Paths)
 		SocketPath:      sock,
 		LogPath:         DefaultLogPath(),
 		IntervalSeconds: cfg.EffectiveDaemonIntervalSeconds(),
+		Concurrency:     cfg.EffectiveDaemonConcurrency(),
 		PullIndex:       cfg.EffectiveDaemonPullIndex(),
 	}
 

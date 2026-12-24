@@ -422,3 +422,51 @@ func TestSyncPushConcurrentAndProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncPushSingleSnapshotParallelBlobsAndStats(t *testing.T) {
+	ctx := context.Background()
+	localRepo := initTestRepo(t, "local", false, nil)
+	remoteRepo := initTestRepo(t, "cloud", false, nil)
+	cat := openTestCatalog(t)
+	eng := &snapshot.Engine{Repo: localRepo, Catalog: cat, HostID: "mac-blob-par"}
+
+	snapDir := filepath.Join(t.TempDir(), "multi")
+	for i := range 12 {
+		writeTestFile(t, filepath.Join(snapDir, "part-"+strconv.Itoa(i)+".txt"), bytes.Repeat([]byte("blob-"+strconv.Itoa(i)+"-"), 128))
+	}
+	if _, err := eng.Save(ctx, snapshot.SaveOptions{Path: snapDir, Reason: "multi-file snapshot"}); err != nil {
+		t.Fatalf("Save dir: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		lastSnap syncer.ProgressSnapshot
+		maxAct   int
+	)
+	rep, err := syncer.Push(ctx, localRepo, cat, remoteRepo, config.RemoteConfig{Name: "cloud", Type: "local"}, syncer.PushOptions{
+		Concurrency: 6,
+		OnProgress: func(ps syncer.ProgressSnapshot) {
+			mu.Lock()
+			defer mu.Unlock()
+			lastSnap = ps
+			if ps.ActiveWorkers > maxAct {
+				maxAct = ps.ActiveWorkers
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Push multi-file: %v", err)
+	}
+	if len(rep.ManifestsSynced) != 1 || rep.BlobsTransferred != 12 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if lastSnap.BlobsTotal != 12 || lastSnap.BlobsDone != 12 || lastSnap.BlobsTransferred != 12 {
+		t.Fatalf("unexpected blob telemetry: %+v", lastSnap)
+	}
+	if rep.Stats == nil || rep.Stats.SnapshotsSynced != 1 || rep.Stats.BlobsTransferred != 12 || rep.Stats.DurationMs < 1 || rep.Stats.AvgSpeedBps <= 0 {
+		t.Fatalf("unexpected transfer stats: %+v", rep.Stats)
+	}
+	if maxAct < 1 {
+		t.Fatalf("expected active worker count >= 1, got %d", maxAct)
+	}
+}

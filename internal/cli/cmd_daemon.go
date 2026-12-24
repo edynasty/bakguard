@@ -45,11 +45,11 @@ func newDaemonRunCmd(app *appContext) *cobra.Command {
 		Use:   "run",
 		Short: "Run the background sync daemon in the foreground (used by launchd/systemd)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			daemon.ConfigureSystemProxy()
 			cfg, paths, err := app.loadConfigOptional()
 			if err != nil {
 				return err
 			}
+			daemon.ApplyProxyConfig(cfg.EffectiveProxy())
 			intervalSecs := cfg.EffectiveDaemonIntervalSeconds()
 			if cmd.Flags().Changed("interval") && intervalFlag > 0 {
 				intervalSecs = int(intervalFlag.Seconds())
@@ -66,16 +66,18 @@ func newDaemonRunCmd(app *appContext) *cobra.Command {
 				LogPath:         daemon.DefaultLogPath(),
 				ServicePath:     daemon.ServiceFilePath(),
 				IntervalSeconds: intervalSecs,
+				Concurrency:     cfg.EffectiveDaemonConcurrency(),
 				PullIndex:       pullIndex,
 				SyncFn: func(ctx context.Context, remote string, pullIdx bool) (string, error) {
 					return runDaemonSyncPass(ctx, app, remote, pullIdx)
 				},
-				ReloadFn: func() (int, bool, error) {
+				ReloadFn: func() (int, bool, int, error) {
 					c, _, loadErr := app.loadConfigOptional()
 					if loadErr != nil {
-						return config.DefaultDaemonIntervalSeconds, true, loadErr
+						return config.DefaultDaemonIntervalSeconds, true, config.DefaultDaemonConcurrency, loadErr
 					}
-					return c.EffectiveDaemonIntervalSeconds(), c.EffectiveDaemonPullIndex(), nil
+					daemon.ApplyProxyConfig(c.EffectiveProxy())
+					return c.EffectiveDaemonIntervalSeconds(), c.EffectiveDaemonPullIndex(), c.EffectiveDaemonConcurrency(), nil
 				},
 				Logger:          logger,
 				SkipInitialSync: skipInitial,
@@ -109,6 +111,9 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 
 	parts := make([]string, 0, len(targets))
 	var errs []string
+	var aggStats *syncer.TransferStats
+	passStart := time.Now().UTC()
+	concurrency := cfg.EffectiveDaemonConcurrency()
 	for _, rCfg := range targets {
 		pushed := 0
 		pulledIdx := 0
@@ -121,7 +126,7 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 
 		pushRep, pushErr := syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
 			AllowPlaintextSensitive: false,
-			Concurrency:             syncer.DefaultPushConcurrency,
+			Concurrency:             concurrency,
 			OnProgress: func(ps syncer.ProgressSnapshot) {
 				daemon.ReportProgress(ctx, ps)
 			},
@@ -130,6 +135,22 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 			errs = append(errs, fmt.Sprintf("%s push: %v", rCfg.Name, pushErr))
 		} else if pushRep != nil {
 			pushed = len(pushRep.ManifestsSynced)
+		}
+		if pushRep != nil && pushRep.Stats != nil {
+			if aggStats == nil {
+				cp := *pushRep.Stats
+				cp.StartedAt = passStart
+				aggStats = &cp
+			} else {
+				aggStats.SnapshotsSynced += pushRep.Stats.SnapshotsSynced
+				aggStats.SnapshotsSkipped += pushRep.Stats.SnapshotsSkipped
+				aggStats.BlobsTransferred += pushRep.Stats.BlobsTransferred
+				aggStats.BlobsDeduped += pushRep.Stats.BlobsDeduped
+				aggStats.BytesTransferred += pushRep.Stats.BytesTransferred
+				if pushRep.Stats.PeakSpeedBps > aggStats.PeakSpeedBps {
+					aggStats.PeakSpeedBps = pushRep.Stats.PeakSpeedBps
+				}
+			}
 		}
 
 		if pullIndex {
@@ -166,6 +187,20 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 		errs = append(errs, fmt.Sprintf("offload: %v", offErr))
 	} else if offRep != nil && len(offRep.OffloadedIDs) > 0 {
 		summary = fmt.Sprintf("%s, offloaded %d", summary, len(offRep.OffloadedIDs))
+		if aggStats != nil {
+			aggStats.OffloadedCount += len(offRep.OffloadedIDs)
+		}
+	}
+
+	if aggStats != nil {
+		aggStats.FinishedAt = time.Now().UTC()
+		dur := aggStats.FinishedAt.Sub(aggStats.StartedAt)
+		if dur < time.Millisecond {
+			dur = time.Millisecond
+		}
+		aggStats.DurationMs = dur.Milliseconds()
+		aggStats.AvgSpeedBps = float64(aggStats.BytesTransferred) / dur.Seconds()
+		daemon.ReportTransferStats(ctx, *aggStats)
 	}
 
 	if len(errs) > 0 {

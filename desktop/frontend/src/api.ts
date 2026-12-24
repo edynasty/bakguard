@@ -21,6 +21,9 @@ import type {
   MigrateLocationResponse,
   OverviewResponse,
   PlatformInfo,
+  ProxyConfig,
+  ProxyStatusInfo,
+  ProxyTestResult,
   QuickCloudConnectRequest,
   QuickCloudConnectResponse,
   RelocateVaultRequest,
@@ -33,6 +36,8 @@ import type {
   SnapshotDeleteMode,
   SnapshotDetailResponse,
   SyncResponse,
+  UpdateCheckResponse,
+  VersionInfo,
 } from './types';
 
 declare global {
@@ -106,6 +111,10 @@ export const api = {
   getSnapshot: (id: string) => invoke<SnapshotDetailResponse>('GetSnapshot', [id], { id }),
   diffSnapshot: (id: string, toPath = '') =>
     invoke<DiffResult>('DiffSnapshot', [id, toPath], { id, to_path: toPath }),
+  listFileVersions: (sourcePath: string) =>
+    invoke<ListSnapshotsResponse>('ListFileVersions', [sourcePath], { source_path: sourcePath }),
+  diffTwoSnapshots: (baseID: string, targetID: string) =>
+    invoke<DiffResult>('DiffTwoSnapshots', [baseID, targetID], { base_id: baseID, target_id: targetID }),
   restoreSnapshot: (req: {
     snapshot_id: string;
     to?: string;
@@ -184,14 +193,23 @@ export const api = {
     invoke<HarnessResult>('ToggleAgentComponent', [req], req),
 
   getDaemonStatus: () => invoke<DaemonStatus>('GetDaemonStatus', []),
-  setDaemonEnabled: (req: { enabled: boolean; interval_seconds?: number; pull_index?: boolean }) =>
+  setDaemonEnabled: (req: { enabled: boolean; interval_seconds?: number; concurrency?: number; pull_index?: boolean }) =>
     invoke<DaemonStatus>('SetDaemonEnabled', [req], req),
-  updateDaemonConfig: (req: { interval_seconds?: number; pull_index?: boolean }) =>
+  updateDaemonConfig: (req: { interval_seconds?: number; concurrency?: number; pull_index?: boolean }) =>
     invoke<DaemonStatus>('UpdateDaemonConfig', [req], req),
   triggerDaemonSync: (remote = '') =>
     invoke<DaemonStatus>('TriggerDaemonSync', [remote], { remote }),
   getDaemonLogs: (lines = 80) =>
     invoke<DaemonLogsResponse>('GetDaemonLogs', [lines], { lines }),
+
+  getNetworkProxy: () => invoke<ProxyStatusInfo>('GetNetworkProxy', []),
+  updateNetworkProxy: (req: ProxyConfig) =>
+    invoke<ProxyStatusInfo>('UpdateNetworkProxy', [req], req),
+  testNetworkProxy: (req: ProxyConfig) =>
+    invoke<ProxyTestResult>('TestNetworkProxy', [req], req),
+
+  getVersionInfo: () => invoke<VersionInfo>('GetVersionInfo', []),
+  checkForUpdates: () => invoke<UpdateCheckResponse>('CheckForUpdates', []),
 
   pickFile: async (title: string): Promise<string> => {
     const wails = getWailsApp();

@@ -17,6 +17,12 @@ const (
 	DefaultDaemonIntervalSeconds = 300
 	// MinDaemonIntervalSeconds prevents overly aggressive background polling.
 	MinDaemonIntervalSeconds = 30
+	// DefaultDaemonConcurrency is the default concurrent upload worker pool size.
+	DefaultDaemonConcurrency = 4
+	// MinDaemonConcurrency is the minimum allowed concurrent upload worker pool size.
+	MinDaemonConcurrency = 1
+	// MaxDaemonConcurrency is the maximum allowed concurrent upload worker pool size.
+	MaxDaemonConcurrency = 16
 )
 
 // Config represents the persisted bakguard configuration file.
@@ -25,14 +31,57 @@ type Config struct {
 	Local        LocalConfig    `yaml:"local"`
 	Defaults     DefaultsConfig `yaml:"defaults"`
 	Daemon       DaemonConfig   `yaml:"daemon,omitempty"`
+	Network      NetworkConfig  `yaml:"network,omitempty"`
 	RoutingRules []RoutingRule  `yaml:"routing_rules,omitempty"`
 	Remotes      []RemoteConfig `yaml:"remotes,omitempty"`
+}
+
+// NetworkConfig stores optional network transport settings shared by CLI, App, and daemon.
+type NetworkConfig struct {
+	Proxy ProxyConfig `yaml:"proxy,omitempty" json:"proxy,omitempty"`
+}
+
+// ProxyConfig configures outbound HTTP/HTTPS/SOCKS5 proxy behavior.
+// Mode must be "system" (default), "manual", or "direct".
+type ProxyConfig struct {
+	Mode    string `yaml:"mode,omitempty" json:"mode"`
+	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+	NoProxy string `yaml:"no_proxy,omitempty" json:"no_proxy,omitempty"`
+}
+
+// EffectiveProxy returns a normalized ProxyConfig (empty/unknown mode defaults to "system").
+func (c *Config) EffectiveProxy() ProxyConfig {
+	if c == nil {
+		return ProxyConfig{Mode: "system"}
+	}
+	pc := c.Network.Proxy
+	switch pc.Mode {
+	case "manual", "direct", "system":
+	default:
+		pc.Mode = "system"
+	}
+	return pc
 }
 
 // DaemonConfig configures the optional background sync daemon (LaunchAgent / systemd).
 type DaemonConfig struct {
 	IntervalSeconds int   `yaml:"interval_seconds,omitempty" json:"interval_seconds"`
 	PullIndex       *bool `yaml:"pull_index,omitempty" json:"pull_index,omitempty"`
+	Concurrency     int   `yaml:"concurrency,omitempty" json:"concurrency,omitempty"`
+}
+
+// EffectiveDaemonConcurrency returns the normalized upload concurrency queue size (1..16).
+func (c *Config) EffectiveDaemonConcurrency() int {
+	if c == nil || c.Daemon.Concurrency <= 0 {
+		return DefaultDaemonConcurrency
+	}
+	if c.Daemon.Concurrency < MinDaemonConcurrency {
+		return MinDaemonConcurrency
+	}
+	if c.Daemon.Concurrency > MaxDaemonConcurrency {
+		return MaxDaemonConcurrency
+	}
+	return c.Daemon.Concurrency
 }
 
 // EffectiveDaemonIntervalSeconds returns the normalized background sync interval in seconds.

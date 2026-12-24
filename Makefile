@@ -1,10 +1,15 @@
 BINARY := bakguard
 DIST_DIR := dist
+VERSION := 0.2.0
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # Optional local-only build-time OAuth app credentials (gitignored via .env.*).
 # CI / release workflows may also provide BAKGUARD_GDRIVE_CLIENT_ID,
 # BAKGUARD_GDRIVE_CLIENT_SECRET, and BAKGUARD_ONEDRIVE_CLIENT_ID via env vars.
 -include .env.oauth.local
+
+VERSION_LDFLAGS := -X github.com/edynasty/bakguard/internal/version.Version=$(VERSION) -X github.com/edynasty/bakguard/internal/version.Commit=$(GIT_COMMIT) -X github.com/edynasty/bakguard/internal/version.BuildTime=$(BUILD_TIME)
 
 OAUTH_LDFLAGS :=
 ifneq ($(strip $(BAKGUARD_GDRIVE_CLIENT_ID)),)
@@ -17,8 +22,9 @@ ifneq ($(strip $(BAKGUARD_ONEDRIVE_CLIENT_ID)),)
 OAUTH_LDFLAGS += -X github.com/edynasty/bakguard/internal/store/onedrive.DefaultClientID=$(BAKGUARD_ONEDRIVE_CLIENT_ID)
 endif
 
-GO_LDFLAGS_ARG := $(if $(strip $(OAUTH_LDFLAGS)),-ldflags "$(strip $(OAUTH_LDFLAGS))",)
-WAILS_LDFLAGS_ARG := $(if $(strip $(OAUTH_LDFLAGS)),-ldflags "$(strip $(OAUTH_LDFLAGS))",)
+ALL_LDFLAGS := $(strip $(VERSION_LDFLAGS) $(OAUTH_LDFLAGS))
+GO_LDFLAGS_ARG := -ldflags "$(ALL_LDFLAGS)"
+WAILS_LDFLAGS_ARG := -ldflags "$(ALL_LDFLAGS)"
 
 .PHONY: build install test vet build-all app app-install clean
 

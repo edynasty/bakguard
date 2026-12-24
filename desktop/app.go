@@ -16,6 +16,7 @@ import (
 	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/snapshot"
+	"github.com/edynasty/bakguard/internal/version"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -112,6 +113,16 @@ func (a *App) GetSnapshot(id string) (*appservice.SnapshotDetailResponse, error)
 // DiffSnapshot compares a snapshot against disk contents.
 func (a *App) DiffSnapshot(id, toPath string) (*snapshot.DiffResult, error) {
 	return a.svc.DiffSnapshot(a.callCtx(), id, toPath)
+}
+
+// ListFileVersions lists all snapshot versions matching sourcePath, newest first.
+func (a *App) ListFileVersions(sourcePath string) (*appservice.ListSnapshotsResponse, error) {
+	return a.svc.ListFileVersions(a.callCtx(), sourcePath)
+}
+
+// DiffTwoSnapshots compares two snapshot versions directly.
+func (a *App) DiffTwoSnapshots(baseID, targetID string) (*snapshot.DiffResult, error) {
+	return a.svc.DiffTwoSnapshots(a.callCtx(), baseID, targetID)
 }
 
 // RestoreSnapshot previews or restores a snapshot with optional safety backup.
@@ -292,6 +303,31 @@ func (a *App) TriggerDaemonSync(remote string) (*daemon.Status, error) {
 // GetDaemonLogs returns recent lines from the background sync daemon log file.
 func (a *App) GetDaemonLogs(lines int) (*appservice.DaemonLogsResponse, error) {
 	return a.svc.GetDaemonLogs(lines)
+}
+
+// GetNetworkProxy returns the configured proxy policy and auto-detected OS proxy settings.
+func (a *App) GetNetworkProxy() (*daemon.ProxyStatusInfo, error) {
+	return a.svc.GetNetworkProxy(a.callCtx())
+}
+
+// UpdateNetworkProxy validates, saves, and hot-applies proxy settings across app and daemon.
+func (a *App) UpdateNetworkProxy(req config.ProxyConfig) (*daemon.ProxyStatusInfo, error) {
+	return a.svc.UpdateNetworkProxy(a.callCtx(), req)
+}
+
+// TestNetworkProxy tests reachability and latency through the candidate proxy configuration.
+func (a *App) TestNetworkProxy(req config.ProxyConfig) (*daemon.ProxyTestResult, error) {
+	return a.svc.TestNetworkProxy(a.callCtx(), req)
+}
+
+// GetVersionInfo returns build and semantic version metadata for BakGuard.
+func (a *App) GetVersionInfo() version.Info {
+	return a.svc.GetVersionInfo()
+}
+
+// CheckForUpdates checks GitHub Releases for a newer version of BakGuard.
+func (a *App) CheckForUpdates() (*appservice.UpdateCheckResponse, error) {
+	return a.svc.CheckForUpdates(a.callCtx())
 }
 
 // PickFile opens a native OS file picker dialog and returns the selected path.

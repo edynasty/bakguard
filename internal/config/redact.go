@@ -52,6 +52,7 @@ func (c *Config) SanitizedCopy() *Config {
 	cp := *c
 	cp.Defaults.AutoSyncRemotes = slices.Clone(c.Defaults.AutoSyncRemotes)
 	cp.Defaults.DefaultExcludes = slices.Clone(c.Defaults.DefaultExcludes)
+	cp.Network.Proxy.URL = redactURLPassword(c.Network.Proxy.URL)
 
 	if c.Remotes != nil {
 		cp.Remotes = make([]RemoteConfig, len(c.Remotes))

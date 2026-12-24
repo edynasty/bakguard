@@ -103,6 +103,19 @@ const zhCN = {
   tabDetails: '详情',
   tabDiff: '磁盘对比',
   tabFiles: '文件列表',
+  tabVersions: '历史版本',
+  versionBadge: 'v{n}',
+  versionLatestBadge: '最新',
+  versionCurrentBadge: '当前',
+  versionCompareBtn: '对比当前版',
+  versionHideCompareBtn: '收起对比',
+  versionSwitchBtn: '查看',
+  versionRestoreBtn: '恢复此版',
+  versionDeltaSame: '大小不变',
+  versionCountPill: '共 {count} 个版本',
+  versionDiffTitle: '版本对比：{base} → {target}',
+  versionSingleHint: '该路径目前只有 1 个历史版本。后续再次保存后可在此对比版本差异。',
+  versionLoading: '正在加载历史版本…',
   copyID: '复制 ID',
   copied: '已复制',
   revealFinder: '在访达中显示',
@@ -518,6 +531,10 @@ const zhCN = {
   syncItemError: '上传失败',
   daemonIntervalTitle: '定时同步频率',
   daemonIntervalMin: '{min} 分钟',
+  daemonConcurrencyTitle: '并发上传队列',
+  daemonConcurrencyDesc: '提高并发可显著加快多文件云端上传（单个多文件快照也会自动并发上传）',
+  daemonConcurrencyOption: '{n}',
+  daemonLastStatsLine: '上次统计：耗时 {dur} · 上传 {bytes} · 均速 {avg} · 峰值 {peak} · 传输 {tx} 块（去重 {dedup}）',
   daemonPullIndexTitle: '同步跨设备云端目录',
   daemonPullIndexDesc: '定时拉取其他设备上传的云端记录索引，便于本机搜索与恢复',
   daemonSyncNowBtn: '立即同步',
@@ -531,6 +548,48 @@ const zhCN = {
   daemonDisabledMsg: '已停止并卸载后台守护同步',
   daemonConfigSavedMsg: '后台同步配置已生效',
   daemonTriggeredMsg: '已交给后台守护进程同步，关闭窗口不会中断',
+  syncTelemetrySnapshots: '快照 {done}/{total}',
+  syncTelemetryBlobs: '对象 {done}/{total}',
+  syncTelemetrySpeed: '速度 {speed}',
+  syncTelemetryPeak: '峰值 {peak}',
+  syncTelemetryETA: '剩余 {eta}',
+  syncTelemetryQueue: '活跃 {active} / 队列 {conc}',
+  syncTelemetryDedup: '去重 {n}',
+  syncItemUploadingBlobs: '上传中 {pct}% · {done}/{total}',
+
+  // Network & Proxy
+  settingsNetwork: '网络与代理',
+  proxyModeTitle: '出站代理模式',
+  proxyModeDesc: '用于 Google Drive、OneDrive、检查更新及后台守护进程',
+  proxyModeSystem: '跟随系统',
+  proxyModeManual: '手动代理',
+  proxyModeDirect: '直连',
+  proxyDetectedLabel: '当前生效：{summary}',
+  proxyDetectedEmpty: '未检测到系统代理，当前直连',
+  proxyURLTitle: '代理地址',
+  proxyURLPlaceholder: 'http://127.0.0.1:7897 或 socks5://127.0.0.1:7897',
+  proxyNoProxyTitle: '绕过列表 (No Proxy)',
+  proxyNoProxyPlaceholder: 'localhost,127.0.0.1,*.local,192.168.0.0/16',
+  proxyTestBtn: '测试代理',
+  proxyTestingBtn: '测试中…',
+  proxySaveBtn: '保存代理',
+  proxySavedMsg: '代理设置已保存并热更新至后台守护进程',
+  proxyTestOK: '代理连通 · {ms} ms（{proxy}）',
+  proxyTestFail: '连接失败：{error}',
+
+  // App Version & Updates
+  settingsVersion: '关于与版本',
+  versionCurrentLabel: '当前版本',
+  versionCommitLabel: '提交哈希',
+  versionBuildTimeLabel: '构建时间',
+  versionPlatformLabel: '运行平台',
+  versionCheckBtn: '检查更新',
+  versionCheckingBtn: '检查中…',
+  versionUpToDate: '已是最新版本 (v{ver})',
+  versionNoReleases: '仓库暂未发布正式 Release',
+  versionUpdateAvailable: '发现新版本 v{ver}',
+  versionOpenReleaseBtn: '前往 GitHub 下载',
+  versionCheckError: '检查更新失败：{error}',
 };
 
 const en: typeof zhCN = {
@@ -630,6 +689,19 @@ const en: typeof zhCN = {
   tabDetails: 'Details',
   tabDiff: 'Diff vs Disk',
   tabFiles: 'Files',
+  tabVersions: 'Versions',
+  versionBadge: 'v{n}',
+  versionLatestBadge: 'Latest',
+  versionCurrentBadge: 'Selected',
+  versionCompareBtn: 'Diff vs Selected',
+  versionHideCompareBtn: 'Hide Diff',
+  versionSwitchBtn: 'View',
+  versionRestoreBtn: 'Restore This',
+  versionDeltaSame: 'No size change',
+  versionCountPill: '{count} versions',
+  versionDiffTitle: 'Version Diff: {base} → {target}',
+  versionSingleHint: 'Only 1 version exists for this path so far. Save again later to compare version diffs here.',
+  versionLoading: 'Loading version history…',
   copyID: 'Copy ID',
   copied: 'Copied',
   revealFinder: 'Reveal in Finder',
@@ -1029,6 +1101,10 @@ const en: typeof zhCN = {
   syncItemError: 'Failed',
   daemonIntervalTitle: 'Sync Interval',
   daemonIntervalMin: '{min} min',
+  daemonConcurrencyTitle: 'Concurrent Upload Queue',
+  daemonConcurrencyDesc: 'Higher concurrency speeds up multi-file cloud uploads (including single multi-file snapshots)',
+  daemonConcurrencyOption: '{n}',
+  daemonLastStatsLine: 'Last transfer: {dur} · {bytes} · avg {avg} · peak {peak} · {tx} uploaded ({dedup} deduped)',
   daemonPullIndexTitle: 'Sync Cross-Device Cloud Catalog',
   daemonPullIndexDesc: 'Periodically fetch backup indexes uploaded from other devices for search and restore',
   daemonSyncNowBtn: 'Sync Now',
@@ -1042,6 +1118,48 @@ const en: typeof zhCN = {
   daemonDisabledMsg: 'Background sync daemon stopped and uninstalled',
   daemonConfigSavedMsg: 'Background sync settings applied',
   daemonTriggeredMsg: 'Sync dispatched to background daemon — safe to close or quit the app',
+  syncTelemetrySnapshots: 'Snapshots {done}/{total}',
+  syncTelemetryBlobs: 'Blobs {done}/{total}',
+  syncTelemetrySpeed: 'Speed {speed}',
+  syncTelemetryPeak: 'Peak {peak}',
+  syncTelemetryETA: 'ETA {eta}',
+  syncTelemetryQueue: 'Active {active} / {conc}',
+  syncTelemetryDedup: 'Dedup {n}',
+  syncItemUploadingBlobs: 'Uploading {pct}% · {done}/{total}',
+
+  // Network & Proxy
+  settingsNetwork: 'Network & Proxy',
+  proxyModeTitle: 'Outbound Proxy Mode',
+  proxyModeDesc: 'Applies to Google Drive, OneDrive, update checks, and the background daemon',
+  proxyModeSystem: 'System',
+  proxyModeManual: 'Manual',
+  proxyModeDirect: 'Direct',
+  proxyDetectedLabel: 'Effective: {summary}',
+  proxyDetectedEmpty: 'No system proxy detected (direct)',
+  proxyURLTitle: 'Proxy URL',
+  proxyURLPlaceholder: 'http://127.0.0.1:7897 or socks5://127.0.0.1:7897',
+  proxyNoProxyTitle: 'Bypass List (No Proxy)',
+  proxyNoProxyPlaceholder: 'localhost,127.0.0.1,*.local,192.168.0.0/16',
+  proxyTestBtn: 'Test Proxy',
+  proxyTestingBtn: 'Testing…',
+  proxySaveBtn: 'Save Proxy',
+  proxySavedMsg: 'Proxy settings saved and hot-reloaded in background daemon',
+  proxyTestOK: 'Connected · {ms} ms ({proxy})',
+  proxyTestFail: 'Failed: {error}',
+
+  // App Version & Updates
+  settingsVersion: 'About & Version',
+  versionCurrentLabel: 'Version',
+  versionCommitLabel: 'Commit',
+  versionBuildTimeLabel: 'Build Time',
+  versionPlatformLabel: 'Platform',
+  versionCheckBtn: 'Check for Updates',
+  versionCheckingBtn: 'Checking…',
+  versionUpToDate: 'Up to date (v{ver})',
+  versionNoReleases: 'No published GitHub Releases yet',
+  versionUpdateAvailable: 'Update available: v{ver}',
+  versionOpenReleaseBtn: 'Open GitHub Release',
+  versionCheckError: 'Update check failed: {error}',
 };
 
 export type DictKey = keyof typeof zhCN;
@@ -1181,4 +1299,32 @@ export function retentionShortLabel(cls: string, locale: Locale): string {
 export function shortenHomePath(p: string): string {
   if (!p) return '';
   return p.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
+}
+
+export function formatSpeed(bps?: number): string {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return '—';
+  return `${formatBytes(bps)}/s`;
+}
+
+export function formatETA(seconds: number | undefined, locale: Locale): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '—';
+  if (seconds < 60) return locale === 'zh-CN' ? `${seconds}秒` : `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins < 60) {
+    return locale === 'zh-CN' ? `${mins}分${secs > 0 ? `${secs}秒` : ''}` : `${mins}m${secs > 0 ? ` ${secs}s` : ''}`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return locale === 'zh-CN' ? `${hrs}小时${remMins > 0 ? `${remMins}分` : ''}` : `${hrs}h ${remMins}m`;
+}
+
+export function formatDurationMs(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return '0.0s';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const secs = ms / 1000;
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = Math.round(secs % 60);
+  return `${mins}m ${rem}s`;
 }

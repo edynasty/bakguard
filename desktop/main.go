@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/cli"
+	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -46,6 +47,12 @@ func main() {
 	previewHTTP := flag.String("preview-http", "", "run loopback HTTP preview server (e.g. 127.0.0.1:18422) instead of native window")
 	configPath := flag.String("config", "", "optional override path to BakGuard config.yaml")
 	flag.Parse()
+
+	if paths, pErr := config.ResolvePaths(*configPath); pErr == nil {
+		if cfg, cErr := config.Load(paths.ConfigFile); cErr == nil && cfg != nil {
+			daemon.ApplyProxyConfig(cfg.EffectiveProxy())
+		}
+	}
 
 	app := NewApp(*configPath)
 

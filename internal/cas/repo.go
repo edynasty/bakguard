@@ -454,6 +454,25 @@ func (r *Repo) encodeAndUploadBlob(ctx context.Context, src io.Reader, blobKey, 
 	return stats.PlainSHA256, false, nil
 }
 
+// PutBlobKnownHash encodes (compresses/encrypts) src and uploads it directly under
+// expectedSHA256 without issuing a redundant remote existence check or extra plaintext
+// temp-file hash pass. It still verifies the streamed plaintext SHA-256 matches
+// expectedSHA256 before uploading.
+func (r *Repo) PutBlobKnownHash(ctx context.Context, src io.Reader, expectedSHA256 string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if src == nil {
+		return errors.New("put blob: nil reader")
+	}
+	blobKey, err := BlobKey(expectedSHA256)
+	if err != nil {
+		return err
+	}
+	_, _, err = r.encodeAndUploadBlob(ctx, src, blobKey, expectedSHA256)
+	return err
+}
+
 // GetBlob downloads, decrypts/decompresses, and verifies the plaintext SHA-256
 // of the blob identified by sha256Hex while streaming to dst.
 func (r *Repo) GetBlob(ctx context.Context, sha256Hex string, dst io.Writer) error {

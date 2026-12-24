@@ -697,3 +697,42 @@ func TestCASGCLockConcurrentExpiredReap(t *testing.T) {
 	fs.onAfterPutIfAbs = nil
 	fs.mu.Unlock()
 }
+
+func TestPutBlobKnownHash(t *testing.T) {
+	ctx := context.Background()
+	st, err := local.New("local", "local", t.TempDir())
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	dek, _, err := crypto.GenerateDEK()
+	if err != nil {
+		t.Fatalf("GenerateDEK: %v", err)
+	}
+	repo, err := cas.InitRepo(ctx, st, cas.InitOptions{Encrypt: true, DEK: dek})
+	if err != nil {
+		t.Fatalf("InitRepo: %v", err)
+	}
+
+	payload := []byte("known-hash-streaming-payload")
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	if err := repo.PutBlobKnownHash(ctx, bytes.NewReader(payload), wantHex); err != nil {
+		t.Fatalf("PutBlobKnownHash valid: %v", err)
+	}
+	var got bytes.Buffer
+	if err := repo.GetBlob(ctx, wantHex, &got); err != nil {
+		t.Fatalf("GetBlob: %v", err)
+	}
+	if !bytes.Equal(got.Bytes(), payload) {
+		t.Fatalf("GetBlob = %q, want %q", got.Bytes(), payload)
+	}
+
+	wrongHex := strings.Repeat("0", 64)
+	if err := repo.PutBlobKnownHash(ctx, bytes.NewReader(payload), wrongHex); !errors.Is(err, cas.ErrBlobChecksumMismatch) {
+		t.Fatalf("PutBlobKnownHash mismatch err = %v, want ErrBlobChecksumMismatch", err)
+	}
+	if has, _ := repo.HasBlob(ctx, wrongHex); has {
+		t.Fatal("mismatched blob must not exist in store")
+	}
+}

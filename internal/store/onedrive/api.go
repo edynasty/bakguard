@@ -32,7 +32,7 @@ const (
 	DefaultChunkSize int64 = UploadChunkUnit * 10
 
 	apiStoreType          = "onedrive"
-	defaultAPIHTTPTimeout = 60 * time.Second
+	defaultAPIHTTPTimeout = 120 * time.Second
 	itemSelectFields      = "id,name,size,lastModifiedDateTime,eTag,file,folder"
 )
 

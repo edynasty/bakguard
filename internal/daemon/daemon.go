@@ -20,6 +20,7 @@ import (
 )
 
 type progressReporterKey struct{}
+type statsReporterKey struct{}
 
 // WithProgressReporter attaches a live sync progress callback to ctx.
 func WithProgressReporter(ctx context.Context, fn func(syncer.ProgressSnapshot)) context.Context {
@@ -39,6 +40,24 @@ func ReportProgress(ctx context.Context, ps syncer.ProgressSnapshot) {
 	}
 }
 
+// WithStatsReporter attaches a transfer stats callback to ctx.
+func WithStatsReporter(ctx context.Context, fn func(syncer.TransferStats)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, statsReporterKey{}, fn)
+}
+
+// ReportTransferStats forwards completed transfer statistics to the reporter attached to ctx, if any.
+func ReportTransferStats(ctx context.Context, ts syncer.TransferStats) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(statsReporterKey{}).(func(syncer.TransferStats)); ok && fn != nil {
+		fn(ts)
+	}
+}
+
 // ServiceLabel is the canonical macOS LaunchAgent / systemd service identifier.
 const ServiceLabel = "com.edynasty.bakguard.daemon"
 
@@ -51,11 +70,13 @@ type Status struct {
 	ServicePath     string    `json:"service_path,omitempty"`
 	SocketPath      string    `json:"socket_path"`
 	LogPath         string    `json:"log_path"`
-	IntervalSeconds int       `json:"interval_seconds"`
-	PullIndex       bool      `json:"pull_index"`
+	IntervalSeconds int                      `json:"interval_seconds"`
+	Concurrency     int                      `json:"concurrency"`
+	PullIndex       bool                     `json:"pull_index"`
 	Syncing         bool                     `json:"syncing"`
 	ActiveTask      string                   `json:"active_task,omitempty"`
 	Progress        *syncer.ProgressSnapshot `json:"progress,omitempty"`
+	LastStats       *syncer.TransferStats    `json:"last_stats,omitempty"`
 	StartedAt       time.Time                `json:"started_at,omitempty"`
 	LastSyncAt      time.Time `json:"last_sync_at,omitempty"`
 	LastSyncOK      bool      `json:"last_sync_ok"`
@@ -77,8 +98,8 @@ type SyncFunc func(ctx context.Context, remote string, pullIndex bool) (string, 
 // MigrateFunc executes a background location migration from raw JSON request bytes.
 type MigrateFunc func(ctx context.Context, rawReq json.RawMessage) (string, error)
 
-// ConfigReloadFunc reloads the effective daemon interval and pull_index flag from config.yaml.
-type ConfigReloadFunc func() (intervalSeconds int, pullIndex bool, err error)
+// ConfigReloadFunc reloads the effective daemon interval, pull_index flag, and concurrency from config.yaml.
+type ConfigReloadFunc func() (intervalSeconds int, pullIndex bool, concurrency int, err error)
 
 // RunnerOptions configures a headless background sync daemon instance.
 type RunnerOptions struct {
@@ -87,6 +108,7 @@ type RunnerOptions struct {
 	ServicePath     string
 	BinaryPath      string
 	IntervalSeconds int
+	Concurrency     int
 	PullIndex       bool
 	SyncFn          SyncFunc
 	MigrateFn       MigrateFunc
@@ -139,6 +161,11 @@ func NewRunner(opts RunnerOptions) (*Runner, error) {
 			opts.IntervalSeconds = config.MinDaemonIntervalSeconds
 		}
 	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = config.DefaultDaemonConcurrency
+	} else if opts.Concurrency > config.MaxDaemonConcurrency {
+		opts.Concurrency = config.MaxDaemonConcurrency
+	}
 	if opts.LogPath == "" {
 		opts.LogPath = DefaultLogPath()
 	}
@@ -166,6 +193,7 @@ func NewRunner(opts RunnerOptions) (*Runner, error) {
 			SocketPath:      opts.SocketPath,
 			LogPath:         opts.LogPath,
 			IntervalSeconds: opts.IntervalSeconds,
+			Concurrency:     opts.Concurrency,
 			PullIndex:       opts.PullIndex,
 			StartedAt:       now,
 			NextSyncAt:      now.Add(time.Duration(opts.IntervalSeconds) * time.Second),
@@ -335,8 +363,13 @@ func (r *Runner) executeSync(ctx context.Context, remote string, pullIndex bool,
 	r.mu.Unlock()
 
 	r.logger.Printf("task=%s remote=%q pull_index=%v started", taskName, remote, pullIndex)
+	var reportedStats *syncer.TransferStats
 	syncCtx := WithProgressReporter(ctx, func(ps syncer.ProgressSnapshot) {
 		r.SetProgress(&ps)
+	})
+	syncCtx = WithStatsReporter(syncCtx, func(ts syncer.TransferStats) {
+		cp := ts
+		reportedStats = &cp
 	})
 	summary, err := r.opts.SyncFn(syncCtx, remote, pullIndex)
 	finished := time.Now().UTC()
@@ -346,6 +379,9 @@ func (r *Runner) executeSync(ctx context.Context, remote string, pullIndex bool,
 	r.status.ActiveTask = ""
 	r.status.Progress = nil
 	r.status.LastSyncAt = finished
+	if reportedStats != nil {
+		r.status.LastStats = reportedStats
+	}
 	if err != nil {
 		r.status.LastSyncOK = false
 		r.status.LastError = err.Error()
@@ -478,7 +514,7 @@ func (r *Runner) handleReload(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if r.opts.ReloadFn != nil {
-		secs, pullIdx, err := r.opts.ReloadFn()
+		secs, pullIdx, conc, err := r.opts.ReloadFn()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -486,9 +522,15 @@ func (r *Runner) handleReload(w http.ResponseWriter, req *http.Request) {
 		if secs < config.MinDaemonIntervalSeconds {
 			secs = config.DefaultDaemonIntervalSeconds
 		}
+		if conc <= 0 {
+			conc = config.DefaultDaemonConcurrency
+		} else if conc > config.MaxDaemonConcurrency {
+			conc = config.MaxDaemonConcurrency
+		}
 		r.mu.Lock()
 		r.status.IntervalSeconds = secs
 		r.status.PullIndex = pullIdx
+		r.status.Concurrency = conc
 		r.mu.Unlock()
 		select {
 		case r.reloadCh <- struct{}{}:

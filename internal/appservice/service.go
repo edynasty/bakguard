@@ -24,6 +24,7 @@ import (
 	"github.com/edynasty/bakguard/internal/store"
 	"github.com/edynasty/bakguard/internal/store/local"
 	"github.com/edynasty/bakguard/internal/syncer"
+	"github.com/edynasty/bakguard/internal/version"
 )
 
 const (
@@ -203,7 +204,7 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 		if errors.Is(err, os.ErrNotExist) {
 			return &OverviewResponse{
 				Initialized:           false,
-				Version:               "v1",
+				Version:               version.Current().Version,
 				VaultPath:             paths.VaultDir,
 				ConfigPath:            paths.ConfigFile,
 				DefaultRetentionClass: config.DefaultRetentionClass,
@@ -234,7 +235,7 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 		if errors.Is(err, cas.ErrRepoNotInitialized) {
 			return &OverviewResponse{
 				Initialized:           false,
-				Version:               "v1",
+				Version:               version.Current().Version,
 				VaultPath:             vaultPath,
 				ConfigPath:            paths.ConfigFile,
 				DefaultRetentionClass: cfg.Defaults.RetentionClass,
@@ -274,7 +275,7 @@ func (s *Service) getOverviewLocked(ctx context.Context) (*OverviewResponse, err
 
 	return &OverviewResponse{
 		Initialized:           true,
-		Version:               "v1",
+		Version:               version.Current().Version,
 		HostID:                hostID,
 		VaultPath:             vaultPath,
 		ConfigPath:            paths.ConfigFile,
@@ -720,6 +721,54 @@ func (s *Service) DiffSnapshot(ctx context.Context, id, toPath string) (*snapsho
 	defer cleanup()
 
 	return eng.Diff(ctx, id, expandTilde(strings.TrimSpace(toPath)))
+}
+
+// ListFileVersions returns all indexed snapshot versions for an exact source path, newest first.
+func (s *Service) ListFileVersions(ctx context.Context, sourcePath string) (*ListSnapshotsResponse, error) {
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+	p := strings.TrimSpace(sourcePath)
+	if p == "" {
+		return nil, errors.New("source path is required")
+	}
+	_, _, _, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	items, err := cat.Find(catalog.FindQuery{
+		SourcePath: p,
+		Limit:      200,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []catalog.SnapshotSummary{}
+	}
+	return &ListSnapshotsResponse{
+		Snapshots: items,
+		Count:     len(items),
+	}, nil
+}
+
+// DiffTwoSnapshots compares two snapshot versions directly (fetching remote-only blobs on demand).
+func (s *Service) DiffTwoSnapshots(ctx context.Context, baseID, targetID string) (*snapshot.DiffResult, error) {
+	s.opMu.RLock()
+	defer s.opMu.RUnlock()
+	baseID = strings.TrimSpace(baseID)
+	targetID = strings.TrimSpace(targetID)
+	if baseID == "" || targetID == "" {
+		return nil, errors.New("both base and target snapshot ids are required")
+	}
+	_, _, _, _, eng, cleanup, err := s.openLocalSession(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	return eng.DiffSnapshots(ctx, baseID, targetID)
 }
 
 // RestoreSnapshot previews or restores a snapshot onto disk with optional safety backup.

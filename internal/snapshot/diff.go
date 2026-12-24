@@ -232,6 +232,160 @@ func (e *Engine) Diff(ctx context.Context, snapshotID string, targetPath string)
 	return res, nil
 }
 
+// DiffSnapshots compares two saved snapshots (baseID -> targetID), fetching remote-only
+// blobs on demand via BlobFetcher when needed.
+func (e *Engine) DiffSnapshots(ctx context.Context, baseID, targetID string) (*DiffResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if e == nil {
+		return nil, errors.New("snapshot diff versions: nil engine")
+	}
+	baseM, baseLocal, err := e.resolveManifest(ctx, baseID)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot diff versions (base): %w", err)
+	}
+	targetM, targetLocal, err := e.resolveManifest(ctx, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot diff versions (target): %w", err)
+	}
+	if err := validateManifestEntries(baseM); err != nil {
+		return nil, fmt.Errorf("snapshot diff versions (base): %w", err)
+	}
+	if err := validateManifestEntries(targetM); err != nil {
+		return nil, fmt.Errorf("snapshot diff versions (target): %w", err)
+	}
+
+	res := &DiffResult{
+		SnapshotID: targetM.SnapshotID,
+		TargetPath: targetM.SourcePath,
+		SourceType: targetM.SourceType,
+	}
+
+	baseMap := make(map[string]cas.Entry, len(baseM.Entries))
+	for _, ent := range baseM.Entries {
+		baseMap[ent.RelPath] = ent
+	}
+	targetMap := make(map[string]cas.Entry, len(targetM.Entries))
+	for _, ent := range targetM.Entries {
+		targetMap[ent.RelPath] = ent
+	}
+
+	allPaths := make(map[string]struct{}, len(baseMap)+len(targetMap))
+	for p := range baseMap {
+		allPaths[p] = struct{}{}
+	}
+	for p := range targetMap {
+		allPaths[p] = struct{}{}
+	}
+	sortedPaths := make([]string, 0, len(allPaths))
+	for p := range allPaths {
+		sortedPaths = append(sortedPaths, p)
+	}
+	slices.Sort(sortedPaths)
+
+	for _, rel := range sortedPaths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		be, inBase := baseMap[rel]
+		te, inTarget := targetMap[rel]
+		switch {
+		case !inBase && inTarget:
+			res.Entries = append(res.Entries, DiffEntry{
+				RelPath:        rel,
+				Status:         DiffExtra,
+				DiskSize:       te.Size,
+				DiskSHA256:     te.SHA256,
+				DiskSymlink:    te.SymlinkTarget,
+				Summary:        fmt.Sprintf("added in newer version (%d bytes)", te.Size),
+			})
+		case inBase && !inTarget:
+			res.Entries = append(res.Entries, DiffEntry{
+				RelPath:         rel,
+				Status:          DiffMissing,
+				SnapshotSize:    be.Size,
+				SnapshotSHA256:  be.SHA256,
+				SnapshotSymlink: be.SymlinkTarget,
+				Summary:         fmt.Sprintf("removed in newer version (%d bytes)", be.Size),
+			})
+		case be.IsSymlink != te.IsSymlink:
+			res.Entries = append(res.Entries, DiffEntry{
+				RelPath:         rel,
+				Status:          DiffTypeChanged,
+				SnapshotSize:    be.Size,
+				DiskSize:        te.Size,
+				SnapshotSymlink: be.SymlinkTarget,
+				DiskSymlink:     te.SymlinkTarget,
+				Summary:         "entry type changed between versions",
+			})
+		case be.IsSymlink && te.IsSymlink:
+			status := DiffUnchanged
+			summary := ""
+			if be.SymlinkTarget != te.SymlinkTarget {
+				status = DiffModified
+				summary = fmt.Sprintf("symlink target changed: %q -> %q", be.SymlinkTarget, te.SymlinkTarget)
+			}
+			res.Entries = append(res.Entries, DiffEntry{
+				RelPath:         rel,
+				Status:          status,
+				SnapshotSymlink: be.SymlinkTarget,
+				DiskSymlink:     te.SymlinkTarget,
+				Summary:         summary,
+			})
+		case be.SHA256 == te.SHA256:
+			res.Entries = append(res.Entries, DiffEntry{
+				RelPath:        rel,
+				Status:         DiffUnchanged,
+				SnapshotSize:   be.Size,
+				DiskSize:       te.Size,
+				SnapshotSHA256: be.SHA256,
+				DiskSHA256:     te.SHA256,
+			})
+		default:
+			de := DiffEntry{
+				RelPath:        rel,
+				Status:         DiffModified,
+				SnapshotSize:   be.Size,
+				DiskSize:       te.Size,
+				SnapshotSHA256: be.SHA256,
+				DiskSHA256:     te.SHA256,
+			}
+			if be.Size > maxTextDiffBytes || te.Size > maxTextDiffBytes {
+				de.Binary = true
+				de.Summary = fmt.Sprintf("large file modified (%d bytes sha256:%s -> %d bytes sha256:%s)", be.Size, shortDigest(be.SHA256), te.Size, shortDigest(te.SHA256))
+				res.Entries = append(res.Entries, de)
+				continue
+			}
+			var baseBuf, targetBuf bytes.Buffer
+			if err := e.fetchBlob(ctx, baseM.SnapshotID, baseLocal, be.SHA256, &baseBuf); err != nil {
+				return nil, fmt.Errorf("snapshot diff versions fetch base %q: %w", rel, err)
+			}
+			if err := e.fetchBlob(ctx, targetM.SnapshotID, targetLocal, te.SHA256, &targetBuf); err != nil {
+				return nil, fmt.Errorf("snapshot diff versions fetch target %q: %w", rel, err)
+			}
+			baseData := baseBuf.Bytes()
+			targetData := targetBuf.Bytes()
+			if isBinarySample(baseData) || isBinarySample(targetData) {
+				de.Binary = true
+				de.Summary = fmt.Sprintf("binary file modified (%d bytes sha256:%s -> %d bytes sha256:%s)", len(baseData), shortDigest(be.SHA256), len(targetData), shortDigest(te.SHA256))
+			} else {
+				de.UnifiedDiff = formatUnifiedDiff(rel, baseM.SnapshotID, baseData, targetData)
+				de.Summary = "text file modified"
+			}
+			res.Entries = append(res.Entries, de)
+		}
+	}
+
+	for _, de := range res.Entries {
+		if de.Status != DiffUnchanged {
+			res.HasChanges = true
+			break
+		}
+	}
+	return res, nil
+}
+
 func (e *Engine) diffEntry(ctx context.Context, snapshotID string, hasLocal bool, entry cas.Entry, diskPath string) (DiffEntry, error) {
 	info, err := os.Lstat(diskPath)
 	if err != nil {

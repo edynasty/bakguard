@@ -27,6 +27,7 @@ interface Props {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   vaultPath: string;
+  version?: string;
   agentReadyCount: number;
   agentTotalCount: number;
   snapshotCount: number;
@@ -45,6 +46,7 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   vaultPath,
+  version,
   agentReadyCount,
   agentTotalCount,
   snapshotCount,
@@ -176,6 +178,7 @@ export function Sidebar({
         >
           <SettingsIcon size={15} />
           <span>{t(locale, 'navSettings')}</span>
+          {version && <span className="sidebar-version-pill">v{version.replace(/^v/, '')}</span>}
         </button>
 
         <div className="sidebar-controls">

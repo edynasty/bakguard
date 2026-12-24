@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -35,7 +36,7 @@ const (
 	apiStoreType              = "gdrive"
 	folderMimeType            = "application/vnd.google-apps.folder"
 	defaultResumableChunkSize = int64(2 << 20) // 2 MiB (multiple of Google Drive's 256 KiB chunk unit)
-	defaultAPIHTTPTimeout     = 60 * time.Second
+	defaultAPIHTTPTimeout     = 120 * time.Second
 	fileFields                = "id,name,size,modifiedTime,md5Checksum,mimeType"
 )
 
@@ -76,9 +77,16 @@ type APIStore struct {
 	tokenMu sync.Mutex
 	token   *Token
 
-	folderCreateMu sync.Mutex
+	folderFlightMu sync.Mutex
+	folderFlight   map[string]*folderCall
 	folderMu       sync.RWMutex
 	folderCache    map[string]string
+}
+
+type folderCall struct {
+	done chan struct{}
+	id   string
+	err  error
 }
 
 // NewAPIStore validates cfg and constructs an APIStore.
@@ -171,6 +179,7 @@ func NewAPIStore(name string, cfg APIConfig) (*APIStore, error) {
 		resumableThreshold: threshold,
 		client:             client,
 		now:                nowFn,
+		folderFlight:       make(map[string]*folderCall),
 		folderCache:        make(map[string]string),
 	}, nil
 }
@@ -530,6 +539,7 @@ func (s *APIStore) doAuthRequest(ctx context.Context, buildReq func(token string
 	const maxAttempts = 5
 	refreshedAuth := false
 	backoff := 450 * time.Millisecond
+	transportBackoff := 500 * time.Millisecond
 
 	for attempt := range maxAttempts {
 		req, err := buildReq(token)
@@ -538,6 +548,18 @@ func (s *APIStore) doAuthRequest(ctx context.Context, buildReq func(token string
 		}
 		resp, err := s.client.Do(req)
 		if err != nil {
+			if ctx.Err() == nil && isRetryableTransportError(err) && attempt < maxAttempts-1 {
+				select {
+				case <-ctx.Done():
+					return nil, token, ctx.Err()
+				case <-time.After(transportBackoff):
+				}
+				transportBackoff *= 2
+				if transportBackoff > 8*time.Second {
+					transportBackoff = 8 * time.Second
+				}
+				continue
+			}
 			return nil, token, s.redactErr(err, token)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && !refreshedAuth {
@@ -572,6 +594,34 @@ func isRetryableDriveStatus(code int) bool {
 		code == http.StatusBadGateway ||
 		code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout
+}
+
+func isRetryableTransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"client.timeout",
+		"connection reset",
+		"broken pipe",
+		"tls handshake timeout",
+		"unexpected eof",
+		"http2: client connection lost",
+		"server closed idle connection",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func retryAfterDuration(header string, fallback time.Duration) time.Duration {
@@ -611,14 +661,6 @@ func (s *APIStore) resolveDir(ctx context.Context, relDir string, create bool) (
 	relDir = strings.Trim(relDir, "/")
 	if id, ok := s.getCachedFolder(relDir); ok {
 		return id, nil
-	}
-
-	if create {
-		s.folderCreateMu.Lock()
-		defer s.folderCreateMu.Unlock()
-		if id, ok := s.getCachedFolder(relDir); ok {
-			return id, nil
-		}
 	}
 
 	baseID, err := s.resolveBaseFolder(ctx, create)
@@ -684,14 +726,38 @@ func (s *APIStore) resolveBaseFolder(ctx context.Context, create bool) (string, 
 }
 
 func (s *APIStore) ensureFolderSegment(ctx context.Context, parentID, name string, create bool) (string, error) {
+	if !create {
+		return s.findFolder(ctx, parentID, name)
+	}
+	// Per-(parentID, name) singleflight so distinct blob subdirectories resolve/create
+	// in parallel while concurrent callers never create duplicate parent folders.
+	flightKey := parentID + "\x00" + name
+	s.folderFlightMu.Lock()
+	if call, ok := s.folderFlight[flightKey]; ok {
+		s.folderFlightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.id, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &folderCall{done: make(chan struct{})}
+	s.folderFlight[flightKey] = call
+	s.folderFlightMu.Unlock()
+
 	id, err := s.findFolder(ctx, parentID, name)
-	if err == nil {
-		return id, nil
+	if errors.Is(err, store.ErrNotFound) {
+		id, err = s.createFolder(ctx, parentID, name)
 	}
-	if !errors.Is(err, store.ErrNotFound) || !create {
-		return "", err
-	}
-	return s.createFolder(ctx, parentID, name)
+
+	s.folderFlightMu.Lock()
+	call.id = id
+	call.err = err
+	delete(s.folderFlight, flightKey)
+	close(call.done)
+	s.folderFlightMu.Unlock()
+	return id, err
 }
 
 func (s *APIStore) findFolder(ctx context.Context, parentID, name string) (string, error) {

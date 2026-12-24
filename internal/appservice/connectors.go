@@ -349,7 +349,7 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 			rep, syncErr = syncer.Push(ctx, localRepo, cat, remoteRepo, rc, syncer.PushOptions{
 				SnapshotIDs:             req.SnapshotIDs,
 				AllowPlaintextSensitive: false,
-				Concurrency:             syncer.DefaultPushConcurrency,
+				Concurrency:             cfg.EffectiveDaemonConcurrency(),
 				OnProgress: func(ps syncer.ProgressSnapshot) {
 					s.setSyncProgress(&ps)
 					daemon.ReportProgress(ctx, ps)
@@ -390,10 +390,41 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 		}
 	}
 
+	var aggStats *syncer.TransferStats
+	if dir == "push" {
+		for _, rep := range reports {
+			if rep == nil || rep.Stats == nil {
+				continue
+			}
+			if aggStats == nil {
+				cp := *rep.Stats
+				aggStats = &cp
+			} else {
+				aggStats.SnapshotsSynced += rep.Stats.SnapshotsSynced
+				aggStats.SnapshotsSkipped += rep.Stats.SnapshotsSkipped
+				aggStats.BlobsTransferred += rep.Stats.BlobsTransferred
+				aggStats.BlobsDeduped += rep.Stats.BlobsDeduped
+				aggStats.BytesTransferred += rep.Stats.BytesTransferred
+				aggStats.DurationMs += rep.Stats.DurationMs
+				if rep.Stats.PeakSpeedBps > aggStats.PeakSpeedBps {
+					aggStats.PeakSpeedBps = rep.Stats.PeakSpeedBps
+				}
+				if aggStats.DurationMs > 0 {
+					aggStats.AvgSpeedBps = float64(aggStats.BytesTransferred) / (float64(aggStats.DurationMs) / 1000.0)
+				}
+			}
+		}
+		if aggStats != nil {
+			aggStats.OffloadedCount = len(offloadedIDs)
+			daemon.ReportTransferStats(ctx, *aggStats)
+		}
+	}
+
 	return &SyncResponse{
 		Direction:    dir,
 		Reports:      reports,
 		OffloadedIDs: offloadedIDs,
+		Stats:        aggStats,
 	}, nil
 }
 

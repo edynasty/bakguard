@@ -17,12 +17,14 @@ import (
 type SetDaemonEnabledRequest struct {
 	Enabled         bool  `json:"enabled"`
 	IntervalSeconds int   `json:"interval_seconds,omitempty"`
+	Concurrency     int   `json:"concurrency,omitempty"`
 	PullIndex       *bool `json:"pull_index,omitempty"`
 }
 
 // UpdateDaemonConfigRequest updates background sync daemon settings and reloads a live daemon.
 type UpdateDaemonConfigRequest struct {
 	IntervalSeconds int   `json:"interval_seconds,omitempty"`
+	Concurrency     int   `json:"concurrency,omitempty"`
 	PullIndex       *bool `json:"pull_index,omitempty"`
 }
 
@@ -76,6 +78,12 @@ func (s *Service) SetDaemonEnabled(ctx context.Context, req SetDaemonEnabledRequ
 			req.IntervalSeconds = config.MinDaemonIntervalSeconds
 		}
 		cfg.Daemon.IntervalSeconds = req.IntervalSeconds
+	}
+	if req.Concurrency > 0 {
+		if req.Concurrency > config.MaxDaemonConcurrency {
+			req.Concurrency = config.MaxDaemonConcurrency
+		}
+		cfg.Daemon.Concurrency = req.Concurrency
 	}
 	if req.PullIndex != nil {
 		v := *req.PullIndex
@@ -145,6 +153,12 @@ func (s *Service) UpdateDaemonConfig(ctx context.Context, req UpdateDaemonConfig
 		}
 		cfg.Daemon.IntervalSeconds = req.IntervalSeconds
 	}
+	if req.Concurrency > 0 {
+		if req.Concurrency > config.MaxDaemonConcurrency {
+			req.Concurrency = config.MaxDaemonConcurrency
+		}
+		cfg.Daemon.Concurrency = req.Concurrency
+	}
 	if req.PullIndex != nil {
 		v := *req.PullIndex
 		cfg.Daemon.PullIndex = &v
@@ -195,13 +209,14 @@ func (s *Service) GetDaemonLogs(maxLines int) (*DaemonLogsResponse, error) {
 	}, nil
 }
 
-// ReloadDaemonConfig reads the latest effective daemon interval and pull_index flag from config.yaml.
-func (s *Service) ReloadDaemonConfig() (int, bool, error) {
+// ReloadDaemonConfig reads the latest effective daemon interval, pull_index flag, concurrency, and proxy from config.yaml.
+func (s *Service) ReloadDaemonConfig() (int, bool, int, error) {
 	cfg, _, err := s.loadConfigOrDefault()
 	if err != nil {
-		return config.DefaultDaemonIntervalSeconds, true, err
+		return config.DefaultDaemonIntervalSeconds, true, config.DefaultDaemonConcurrency, err
 	}
-	return cfg.EffectiveDaemonIntervalSeconds(), cfg.EffectiveDaemonPullIndex(), nil
+	daemon.ApplyProxyConfig(cfg.EffectiveProxy())
+	return cfg.EffectiveDaemonIntervalSeconds(), cfg.EffectiveDaemonPullIndex(), cfg.EffectiveDaemonConcurrency(), nil
 }
 
 // RunDaemonSyncOnce executes one background sync cycle (push unsynced local snapshots + optional remote index pull).

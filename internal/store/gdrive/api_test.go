@@ -1390,3 +1390,85 @@ func TestGDriveDefaultClientCredentialsAndEdgeCases(t *testing.T) {
 		t.Fatalf("Get(recovered) = %q, want recovered", got)
 	}
 }
+
+type flakyTransport struct {
+	base     http.RoundTripper
+	failures atomic.Int32
+	hits     atomic.Int64
+}
+
+func (f *flakyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.hits.Add(1)
+	if req.Method == http.MethodPost && strings.Contains(req.URL.RawQuery, "uploadType=multipart") {
+		if f.failures.Add(-1) >= 0 {
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	return f.base.RoundTrip(req)
+}
+
+func TestAPIStoreTransportRetryAndParallelFolders(t *testing.T) {
+	ctx := context.Background()
+	driveSrv := newMockDriveServer(t, "tok-par")
+	tokenFile := filepath.Join(t.TempDir(), "token.json")
+	if err := gdrive.SaveToken(tokenFile, &gdrive.Token{
+		AccessToken:  "tok-par",
+		RefreshToken: "ref-par",
+		Expiry:       time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+
+	ft := &flakyTransport{base: http.DefaultTransport}
+	ft.failures.Store(2)
+	st, err := gdrive.NewAPIStore("gdrive-par", gdrive.APIConfig{
+		OAuth:      gdrive.OAuthConfig{TokenFile: tokenFile},
+		BaseURL:    driveSrv.baseURL(),
+		UploadURL:  driveSrv.uploadURL(),
+		HTTPClient: &http.Client{Transport: ft, Timeout: 10 * time.Second},
+	})
+	if err != nil {
+		t.Fatalf("NewAPIStore: %v", err)
+	}
+
+	if err := st.Put(ctx, "retry/file.txt", bytes.NewReader([]byte("retry-ok")), 8); err != nil {
+		t.Fatalf("Put with transient EOF failed: %v", err)
+	}
+	if driveSrv.multipartHits.Load() < 1 {
+		t.Fatalf("expected multipart upload to succeed after retries")
+	}
+
+	// Parallel puts into distinct subdirectories sharing parent "blobs/sha256".
+	const workers = 6
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			key := fmt.Sprintf("blobs/sha256/%02x/%02x/obj-%d", idx, idx+10, idx)
+			data := fmt.Appendf(nil, "payload-%d", idx)
+			if err := st.Put(ctx, key, bytes.NewReader(data), int64(len(data))); err != nil {
+				errCh <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("parallel Put failed: %v", err)
+	}
+
+	// Ensure shared "blobs" folder was created exactly once (no singleflight duplication).
+	driveSrv.mu.Lock()
+	blobsFolders := 0
+	for _, item := range driveSrv.items {
+		if !item.Trashed && item.MimeType == driveFolderMime && item.Name == "blobs" {
+			blobsFolders++
+		}
+	}
+	driveSrv.mu.Unlock()
+	if blobsFolders != 1 {
+		t.Fatalf("shared 'blobs' folder count = %d, want 1", blobsFolders)
+	}
+}

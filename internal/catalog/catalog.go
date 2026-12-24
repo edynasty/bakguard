@@ -53,6 +53,7 @@ type SnapshotSummary struct {
 // FindQuery filters snapshot search queries against the catalog.
 type FindQuery struct {
 	Query          string
+	SourcePath     string
 	PathPrefix     string
 	PathGlob       string
 	Project        string
@@ -373,6 +374,10 @@ func (c *Catalog) Find(q FindQuery) ([]SnapshotSummary, error) {
 		joins = append(joins, `JOIN snapshots_fts f ON f.snapshot_id = s.snapshot_id`)
 		where = append(where, `snapshots_fts MATCH ?`)
 		args = append(args, ftsQuery)
+	}
+	if q.SourcePath != "" {
+		where = append(where, `s.source_path = ?`)
+		args = append(args, q.SourcePath)
 	}
 	if q.PathPrefix != "" {
 		where = append(where, `s.source_path GLOB ?`)

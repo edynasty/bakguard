@@ -112,6 +112,23 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.DiffSnapshot(req.ID, req.ToPath)
+	case "ListFileVersions":
+		var req struct {
+			SourcePath string `json:"source_path"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.ListFileVersions(req.SourcePath)
+	case "DiffTwoSnapshots":
+		var req struct {
+			BaseID   string `json:"base_id"`
+			TargetID string `json:"target_id"`
+		}
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.DiffTwoSnapshots(req.BaseID, req.TargetID)
 	case "RestoreSnapshot":
 		var req appservice.RestoreSnapshotRequest
 		if err := unmarshalOpt(body, &req); err != nil {
@@ -317,6 +334,24 @@ func dispatchPreviewMethod(app *App, method string, body []byte) (any, error) {
 			return nil, err
 		}
 		return app.GetDaemonLogs(req.Lines)
+	case "GetNetworkProxy":
+		return app.GetNetworkProxy()
+	case "UpdateNetworkProxy":
+		var req config.ProxyConfig
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.UpdateNetworkProxy(req)
+	case "TestNetworkProxy":
+		var req config.ProxyConfig
+		if err := unmarshalOpt(body, &req); err != nil {
+			return nil, err
+		}
+		return app.TestNetworkProxy(req)
+	case "GetVersionInfo":
+		return app.GetVersionInfo(), nil
+	case "CheckForUpdates":
+		return app.CheckForUpdates()
 	case "SetAppIconTheme":
 		return map[string]bool{"ok": true}, nil
 	default:

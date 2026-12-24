@@ -221,6 +221,8 @@ export interface SyncReport {
 export interface SyncResponse {
   direction: string;
   reports: SyncReport[];
+  offloaded_ids?: string[];
+  stats?: TransferStats;
 }
 
 export interface HarnessResult {
@@ -466,6 +468,21 @@ export interface MigrateLocationResponse {
   auto_sync_remotes: string[];
 }
 
+export interface TransferStats {
+  remote?: string;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  snapshots_synced: number;
+  snapshots_skipped: number;
+  offloaded_count?: number;
+  blobs_transferred: number;
+  blobs_deduped: number;
+  bytes_transferred: number;
+  avg_speed_bps: number;
+  peak_speed_bps: number;
+}
+
 export interface SyncItemProgress {
   snapshot_id: string;
   name: string;
@@ -474,6 +491,10 @@ export interface SyncItemProgress {
   progress: number;
   bytes_sent?: number;
   bytes_total?: number;
+  blobs_total?: number;
+  blobs_done?: number;
+  speed_bytes_per_sec?: number;
+  started_at?: string;
   error?: string;
 }
 
@@ -486,6 +507,16 @@ export interface SyncProgressSnapshot {
   failed: number;
   bytes_sent: number;
   bytes_total: number;
+  blobs_total?: number;
+  blobs_done?: number;
+  blobs_transferred?: number;
+  blobs_deduped?: number;
+  active_workers?: number;
+  queued_count?: number;
+  speed_bytes_per_sec?: number;
+  peak_speed_bytes_per_sec?: number;
+  eta_seconds?: number;
+  started_at?: string;
   items?: Record<string, SyncItemProgress>;
   updated_at?: string;
 }
@@ -499,16 +530,63 @@ export interface DaemonStatus {
   socket_path: string;
   log_path: string;
   interval_seconds: number;
+  concurrency?: number;
   pull_index: boolean;
   syncing: boolean;
   active_task?: string;
   progress?: SyncProgressSnapshot;
+  last_stats?: TransferStats;
   started_at?: string;
   last_sync_at?: string;
   last_sync_ok: boolean;
   last_sync_summary?: string;
   last_error?: string;
   next_sync_at?: string;
+}
+
+export interface ProxyConfig {
+  mode: 'system' | 'manual' | 'direct';
+  url?: string;
+  no_proxy?: string;
+}
+
+export interface ProxyStatusInfo {
+  proxy: ProxyConfig;
+  detected_http?: string;
+  detected_https?: string;
+  detected_socks?: string;
+  detected_no_proxy?: string;
+  effective_summary: string;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  latency_ms: number;
+  effective_proxy: string;
+  status_code?: number;
+  target_url: string;
+  error?: string;
+}
+
+export interface VersionInfo {
+  version: string;
+  commit: string;
+  build_time?: string;
+  os: string;
+  arch: string;
+  go_version: string;
+  repo_url: string;
+}
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  status: 'up_to_date' | 'update_available' | 'no_releases' | 'error';
+  release_url?: string;
+  published_at?: string;
+  release_notes?: string;
+  error?: string;
 }
 
 export interface DaemonLogsResponse {

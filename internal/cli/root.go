@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
+	"github.com/edynasty/bakguard/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -89,8 +91,14 @@ func newRootCmdWithApp(app *appContext) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bakguard",
 		Short:         "Engineering backup discipline and deduplicated 3-2-1 vault for AI agents and humans",
+		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(_ *cobra.Command, _ []string) {
+			if cfg, _, err := app.loadConfigOptional(); err == nil && cfg != nil {
+				daemon.ApplyProxyConfig(cfg.EffectiveProxy())
+			}
+		},
 	}
 
 	pf := root.PersistentFlags()
@@ -122,6 +130,7 @@ func newRootCmdWithApp(app *appContext) *cobra.Command {
 		newUICmd(app),
 		newAgentCmd(app),
 		newHookCmd(app),
+		newVersionCmd(app),
 	)
 	return root
 }

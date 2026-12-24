@@ -4,7 +4,9 @@ import {
   basename,
   formatBytes,
   formatDateTime,
+  formatETA,
   formatRelativeTime,
+  formatSpeed,
   retentionLabel,
   retentionShortLabel,
   shortenHomePath,
@@ -51,7 +53,7 @@ interface Props {
 }
 
 type RetentionFilter = 'all' | 'milestone' | 'working' | 'ephemeral' | 'archive';
-type DetailTab = 'details' | 'diff' | 'files';
+type DetailTab = 'details' | 'diff' | 'files' | 'versions';
 
 function extractLegacyName(tags?: string[]): string {
   if (!tags) return '';
@@ -121,11 +123,19 @@ export function SnapshotsView({
   const lastClickedIdxRef = useRef<number | null>(null);
 
   const [showRestore, setShowRestore] = useState(false);
+  const [restoreTargetID, setRestoreTargetID] = useState('');
   const [restoreTo, setRestoreTo] = useState('');
   const [restoreMirror, setRestoreMirror] = useState(false);
   const [restoreSafety, setRestoreSafety] = useState(true);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restorePreview, setRestorePreview] = useState<RestoreResult | null>(null);
+
+  // Version history state
+  const [fileVersions, setFileVersions] = useState<SnapshotSummary[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const [compareVersionID, setCompareVersionID] = useState('');
+  const [versionDiffData, setVersionDiffData] = useState<DiffResult | null>(null);
+  const [loadingVersionDiff, setLoadingVersionDiff] = useState(false);
   const [recentlyDone, setRecentlyDone] = useState<Record<string, boolean>>({});
   const [syncReloadTick, setSyncReloadTick] = useState(0);
   const prevItemStatusRef = useRef<Record<string, string>>({});
@@ -297,6 +307,54 @@ export function SnapshotsView({
       active = false;
     };
   }, [detailTab, selectedID, diffData, onNotify]);
+
+  // Load exact file version history whenever the selected snapshot's source path changes.
+  const activeSourcePath = detail?.manifest.source_path || '';
+  useEffect(() => {
+    setCompareVersionID('');
+    setVersionDiffData(null);
+    if (!activeSourcePath) {
+      setFileVersions([]);
+      return;
+    }
+    let active = true;
+    setLoadingVersions(true);
+    api
+      .listFileVersions(activeSourcePath)
+      .then((res) => {
+        if (active) setFileVersions(res.snapshots || []);
+      })
+      .catch(() => {
+        if (active) setFileVersions([]);
+      })
+      .finally(() => {
+        if (active) setLoadingVersions(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeSourcePath, refreshToken, syncReloadTick]);
+
+  const handleToggleVersionCompare = async (otherID: string) => {
+    if (!selectedID || otherID === selectedID) return;
+    if (compareVersionID === otherID) {
+      setCompareVersionID('');
+      setVersionDiffData(null);
+      return;
+    }
+    setCompareVersionID(otherID);
+    setVersionDiffData(null);
+    setLoadingVersionDiff(true);
+    try {
+      const res = await api.diffTwoSnapshots(otherID, selectedID);
+      setVersionDiffData(res);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+      setCompareVersionID('');
+    } finally {
+      setLoadingVersionDiff(false);
+    }
+  };
 
   const handleCopyID = async () => {
     if (!detail) return;
@@ -494,11 +552,12 @@ export function SnapshotsView({
   };
 
   const runRestore = async (dryRun: boolean) => {
-    if (!detail) return;
+    const targetSnapID = restoreTargetID || detail?.manifest.snapshot_id || '';
+    if (!targetSnapID) return;
     setRestoreBusy(true);
     try {
       const res = await api.restoreSnapshot({
-        snapshot_id: detail.manifest.snapshot_id,
+        snapshot_id: targetSnapID,
         to: restoreTo.trim(),
         dry_run: dryRun,
         mirror: restoreMirror,
@@ -721,38 +780,68 @@ export function SnapshotsView({
           )}
 
           {isSyncBannerActive && syncProgress && (() => {
-              const doneCount = syncProgress.completed + syncProgress.failed;
-              const overallPct =
-                syncProgress.bytes_total > 0
-                  ? Math.max(
-                      3,
-                      Math.min(100, Math.round((syncProgress.bytes_sent / syncProgress.bytes_total) * 100)),
-                    )
-                  : Math.max(3, Math.min(100, Math.round((doneCount / syncProgress.total) * 100)));
-              return (
-                <div className="sync-progress-banner" role="status" aria-live="polite">
-                  <div className="sync-progress-top">
-                    <span className="sync-progress-title tabular">
-                      <span className="status-dot syncing" />
-                      {t(locale, 'syncBannerTitle', {
-                        remote: syncProgress.remote,
-                        done: doneCount,
-                        total: syncProgress.total,
-                      })}
-                    </span>
-                    <span className="sync-progress-meta tabular">
-                      {syncProgress.bytes_total > 0
-                        ? `${formatBytes(syncProgress.bytes_sent)} / ${formatBytes(syncProgress.bytes_total)} · `
-                        : ''}
-                      {t(locale, 'syncBannerConcurrency', { n: syncProgress.concurrency || 1 })}
-                    </span>
-                  </div>
-                  <div className="sync-progress-track">
-                    <div className="sync-progress-fill" style={{ width: `${overallPct}%` }} />
-                  </div>
+            const doneCount = syncProgress.completed + syncProgress.failed;
+            const overallFrac =
+              syncProgress.bytes_total > 0
+                ? Math.max(0.03, Math.min(1, syncProgress.bytes_sent / syncProgress.bytes_total))
+                : Math.max(0.03, Math.min(1, doneCount / syncProgress.total));
+            const speedText = formatSpeed(syncProgress.speed_bytes_per_sec);
+            const etaText = formatETA(syncProgress.eta_seconds, locale);
+            const blobsDone = syncProgress.blobs_done || 0;
+            const blobsTotal = syncProgress.blobs_total || 0;
+            return (
+              <div className="sync-progress-banner" role="status" aria-live="polite">
+                <div className="sync-progress-top">
+                  <span className="sync-progress-title tabular">
+                    <UploadCloudIcon size={13} className="upload-icon-pulse" />
+                    {t(locale, 'syncBannerTitle', {
+                      remote: syncProgress.remote,
+                      done: doneCount,
+                      total: syncProgress.total,
+                    })}
+                  </span>
+                  <span className="sync-progress-meta tabular">
+                    {speedText !== '—' ? speedText : t(locale, 'syncBannerConcurrency', { n: syncProgress.concurrency || 1 })}
+                  </span>
                 </div>
-              );
-            })()}
+                <div className="sync-progress-track">
+                  <div
+                    className="sync-progress-fill"
+                    style={{ transform: `scaleX(${overallFrac})` }}
+                  />
+                </div>
+                <div className="sync-telemetry-grid tabular">
+                  <span className="sync-telemetry-cell">
+                    {blobsTotal > 0
+                      ? t(locale, 'syncTelemetryBlobs', { done: blobsDone, total: blobsTotal })
+                      : t(locale, 'syncTelemetrySnapshots', { done: doneCount, total: syncProgress.total })}
+                  </span>
+                  <span className="sync-telemetry-cell" style={{ textAlign: 'right' }}>
+                    {syncProgress.bytes_total > 0
+                      ? `${formatBytes(syncProgress.bytes_sent)} / ${formatBytes(syncProgress.bytes_total)}`
+                      : '—'}
+                  </span>
+                  <span className="sync-telemetry-cell">
+                    {syncProgress.peak_speed_bytes_per_sec
+                      ? t(locale, 'syncTelemetryPeak', { peak: formatSpeed(syncProgress.peak_speed_bytes_per_sec) })
+                      : t(locale, 'syncTelemetrySpeed', { speed: speedText })}
+                  </span>
+                  <span className="sync-telemetry-cell" style={{ textAlign: 'right' }}>
+                    {etaText !== '—'
+                      ? `${t(locale, 'syncTelemetryETA', { eta: etaText })} · `
+                      : ''}
+                    {t(locale, 'syncTelemetryQueue', {
+                      active: syncProgress.active_workers || 0,
+                      conc: syncProgress.concurrency || 1,
+                    })}
+                    {(syncProgress.blobs_deduped || 0) > 0
+                      ? ` · ${t(locale, 'syncTelemetryDedup', { n: syncProgress.blobs_deduped || 0 })}`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="snapshots-list-scroll">
             {loadingList && items.length === 0 ? (
@@ -773,6 +862,7 @@ export function SnapshotsView({
                 const isUploadError = up?.status === 'error';
                 const isJustDone = Boolean(recentlyDone[item.snapshot_id]);
                 const rawProg = isUploading ? Math.max(0, Math.min(1, up.progress || 0)) : 0;
+                const scaleProg = isUploading ? Math.max(0.04, Math.min(0.99, rawProg)) : 0;
                 const pct = isUploading ? Math.max(4, Math.min(99, Math.round(rawProg * 100))) : 0;
                 const uploadingStyle = isUploading
                   ? {
@@ -795,12 +885,12 @@ export function SnapshotsView({
                       <>
                         <span
                           className="snap-upload-fill"
-                          style={{ width: `${pct}%` }}
+                          style={{ transform: `scaleX(${scaleProg})` }}
                           aria-hidden="true"
                         />
                         <span
                           className="snap-upload-bar"
-                          style={{ width: `${pct}%` }}
+                          style={{ transform: `scaleX(${scaleProg})` }}
                           aria-hidden="true"
                         />
                       </>
@@ -841,7 +931,16 @@ export function SnapshotsView({
                           )}
                           {isUploading && (
                             <span className="snap-tag accent tabular">
-                              {t(locale, 'syncItemUploading', { pct })}
+                              {up?.blobs_total && up.blobs_total > 1
+                                ? t(locale, 'syncItemUploadingBlobs', {
+                                    pct,
+                                    done: up.blobs_done || 0,
+                                    total: up.blobs_total,
+                                  })
+                                : t(locale, 'syncItemUploading', { pct })}
+                              {up?.speed_bytes_per_sec && up.speed_bytes_per_sec > 0
+                                ? ` · ${formatSpeed(up.speed_bytes_per_sec)}`
+                                : ''}
                             </span>
                           )}
                           {isJustDone && (
@@ -887,7 +986,18 @@ export function SnapshotsView({
             <>
               <div className="inspector-header">
                 <div className="inspector-heading">
-                  <div className="inspector-title">{basename(m.source_path)}</div>
+                  <div className="inspector-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>{basename(m.source_path)}</span>
+                    {fileVersions.length > 1 && (() => {
+                      const pos = fileVersions.findIndex((v) => v.snapshot_id === m.snapshot_id);
+                      const verNum = pos >= 0 ? fileVersions.length - pos : fileVersions.length;
+                      return (
+                        <span className="pill pill-accent tabular">
+                          {t(locale, 'versionBadge', { n: `${verNum}/${fileVersions.length}` })}
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <div className="inspector-path selectable" title={m.source_path}>
                     {shortenHomePath(m.source_path)}
                   </div>
@@ -918,6 +1028,7 @@ export function SnapshotsView({
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
+                      setRestoreTargetID(m.snapshot_id);
                       setRestoreTo('');
                       setRestoreMirror(false);
                       setRestoreSafety(true);
@@ -966,6 +1077,13 @@ export function SnapshotsView({
                     onClick={() => setDetailTab('files')}
                   >
                     {t(locale, 'tabFiles')} ({m.file_count})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${detailTab === 'versions' ? 'active' : ''}`}
+                    onClick={() => setDetailTab('versions')}
+                  >
+                    {t(locale, 'tabVersions')} ({fileVersions.length || 1})
                   </button>
                 </div>
 
@@ -1167,6 +1285,183 @@ export function SnapshotsView({
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {detailTab === 'versions' && (
+                  <div className="version-timeline">
+                    <div className="section-header" style={{ marginBottom: 2 }}>
+                      <span className="section-title tabular">
+                        {t(locale, 'versionCountPill', { count: fileVersions.length })}
+                      </span>
+                    </div>
+                    {loadingVersions && fileVersions.length === 0 ? (
+                      <div className="empty-state">
+                        <div className="empty-state-desc">{t(locale, 'versionLoading')}</div>
+                      </div>
+                    ) : (
+                      <>
+                        {fileVersions.length <= 1 && (
+                          <div className="inset-row-desc" style={{ padding: '2px 2px 6px' }}>
+                            {t(locale, 'versionSingleHint')}
+                          </div>
+                        )}
+                        {fileVersions.map((ver, idx) => {
+                          const verNum = fileVersions.length - idx;
+                          const prevVer = fileVersions[idx + 1];
+                          const sizeDelta = prevVer ? ver.total_size - prevVer.total_size : 0;
+                          const isCurrent = ver.snapshot_id === m.snapshot_id;
+                          const isLatest = idx === 0;
+                          const isComparing = compareVersionID === ver.snapshot_id;
+                          const hasCloud = Boolean(ver.remotes && ver.remotes.length > 0);
+                          return (
+                            <div
+                              key={ver.snapshot_id}
+                              className={`version-card ${isCurrent ? 'is-current' : ''}`}
+                            >
+                              <div className="version-card-top">
+                                <div className="version-card-meta tabular">
+                                  <span className="pill pill-accent">
+                                    {t(locale, 'versionBadge', { n: verNum })}
+                                  </span>
+                                  {isLatest && (
+                                    <span className="pill pill-green">
+                                      {t(locale, 'versionLatestBadge')}
+                                    </span>
+                                  )}
+                                  {isCurrent && (
+                                    <span className="pill">
+                                      {t(locale, 'versionCurrentBadge')}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                                    {formatDateTime(ver.created_at, locale)}
+                                  </span>
+                                  <span className="inset-row-desc">
+                                    {formatBytes(ver.total_size)}
+                                    {prevVer &&
+                                      ` (${sizeDelta === 0 ? t(locale, 'versionDeltaSame') : `${sizeDelta > 0 ? '+' : '-'}${formatBytes(Math.abs(sizeDelta))}`})`}
+                                  </span>
+                                </div>
+                                <div className="version-card-actions">
+                                  {!isCurrent && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => void handleToggleVersionCompare(ver.snapshot_id)}
+                                      >
+                                        {isComparing
+                                          ? t(locale, 'versionHideCompareBtn')
+                                          : t(locale, 'versionCompareBtn')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => {
+                                          onSelectID(ver.snapshot_id);
+                                          setDetailTab('details');
+                                        }}
+                                      >
+                                        {t(locale, 'versionSwitchBtn')}
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-primary"
+                                    onClick={() => {
+                                      setRestoreTargetID(ver.snapshot_id);
+                                      setRestoreTo('');
+                                      setRestoreMirror(false);
+                                      setRestoreSafety(true);
+                                      setRestorePreview(null);
+                                      setShowRestore(true);
+                                    }}
+                                  >
+                                    <RestoreIcon size={12} />
+                                    {t(locale, 'versionRestoreBtn')}
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="detail-kv-badges">
+                                <span className="pill">
+                                  {retentionShortLabel(ver.retention_class, locale)}
+                                </span>
+                                <span className={`pill ${!ver.has_local_blobs ? 'pill-amber' : hasCloud ? 'pill-green' : 'pill-accent'}`}>
+                                  {!ver.has_local_blobs
+                                    ? t(locale, 'remoteOnlyBadge')
+                                    : hasCloud
+                                      ? t(locale, 'syncedBothBadge')
+                                      : t(locale, 'localOnlyBadge')}
+                                </span>
+                                {ver.actor && (
+                                  <span className="inset-row-desc">{ver.actor}</span>
+                                )}
+                                {ver.reason && (
+                                  <span className="inset-row-desc">· {cleanReasonText(ver.reason)}</span>
+                                )}
+                              </div>
+                              {isComparing && (
+                                <div className="version-diff-wrap">
+                                  {loadingVersionDiff ? (
+                                    <div className="inset-row-desc">{t(locale, 'diffLoading')}</div>
+                                  ) : versionDiffData && !versionDiffData.has_changes ? (
+                                    <div className="inset-row-desc">{t(locale, 'diffCleanTitle')}</div>
+                                  ) : versionDiffData ? (
+                                    versionDiffData.entries
+                                      .filter((e) => e.status !== 'unchanged')
+                                      .map((entry) => (
+                                        <div key={entry.rel_path} className="diff-block">
+                                          <div className="diff-block-header">
+                                            <span>{entry.rel_path}</span>
+                                            <span
+                                              className={`pill ${
+                                                entry.status === 'modified'
+                                                  ? 'pill-amber'
+                                                  : entry.status === 'missing'
+                                                    ? 'pill-red'
+                                                    : 'pill-green'
+                                              }`}
+                                            >
+                                              {entry.status === 'modified'
+                                                ? t(locale, 'diffStatusModified')
+                                                : entry.status === 'missing'
+                                                  ? t(locale, 'diffStatusMissing')
+                                                  : entry.status === 'extra'
+                                                    ? t(locale, 'diffStatusExtra')
+                                                    : t(locale, 'diffStatusTypeChanged')}
+                                            </span>
+                                          </div>
+                                          {entry.unified_diff ? (
+                                            <pre className="diff-pre selectable">
+                                              {entry.unified_diff.split('\n').map((line, lIdx) => {
+                                                let cls = 'diff-line';
+                                                if (line.startsWith('+') && !line.startsWith('+++')) cls += ' add';
+                                                else if (line.startsWith('-') && !line.startsWith('---')) cls += ' del';
+                                                else if (line.startsWith('@@')) cls += ' hunk';
+                                                return (
+                                                  <div key={lIdx} className={cls}>
+                                                    {line}
+                                                  </div>
+                                                );
+                                              })}
+                                            </pre>
+                                          ) : (
+                                            <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--text-secondary)' }}>
+                                              {entry.binary ? t(locale, 'diffBinaryNote') : entry.summary || entry.status}
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))
+                                  ) : null}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
                   </div>
                 )}
               </div>

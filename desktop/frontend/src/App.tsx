@@ -183,7 +183,7 @@ export function App() {
           })),
           api.getDaemonStatus().catch(() => null),
         ]);
-        const nextSig = `${ov.stats.snapshot_count}:${ov.stats.local_snapshot_count}:${ov.stats.remote_only_count}:${ov.recent_snapshots?.[0]?.snapshot_id || ''}`;
+        const nextSig = `${ov.stats.snapshot_count}:${ov.stats.local_snapshot_count}:${ov.stats.remote_only_count}:${ov.stats.local_only_count || 0}:${ov.recent_snapshots?.[0]?.snapshot_id || ''}`;
         if (!options?.fromRefreshToken && lastOverviewSigRef.current && lastOverviewSigRef.current !== nextSig) {
           setListRefreshToken((n) => n + 1);
         }
@@ -262,10 +262,16 @@ export function App() {
         inFlight = false;
       }
     };
+    const kickTimer = window.setTimeout(() => {
+      void poll();
+    }, 150);
     const timer = window.setInterval(() => {
       void poll();
-    }, 500);
-    return () => window.clearInterval(timer);
+    }, 350);
+    return () => {
+      window.clearTimeout(kickTimer);
+      window.clearInterval(timer);
+    };
   }, [isActivelySyncing, daemonStatus?.syncing, syncingAll, localSyncing, loadData]);
 
   const handleTotalCountSync = useCallback(
@@ -458,6 +464,7 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         vaultPath={overview?.vault_path || ''}
+        version={overview?.version}
         agentReadyCount={readyAgentsCount}
         agentTotalCount={sidebarAgentTotal}
         snapshotCount={overview?.stats.snapshot_count || 0}

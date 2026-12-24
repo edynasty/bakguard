@@ -40,14 +40,15 @@ type PullOptions struct {
 
 // SyncReport summarizes manifests and blobs synchronized in a Push or Pull operation.
 type SyncReport struct {
-	RemoteName       string   `json:"remote_name"`
-	Direction        string   `json:"direction"`
-	IndexOnly        bool     `json:"index_only,omitempty"`
-	ManifestsSynced  []string `json:"manifests_synced,omitempty"`
-	ManifestsSkipped []string `json:"manifests_skipped,omitempty"`
-	BlobsTransferred int      `json:"blobs_transferred"`
-	BlobsDeduped     int      `json:"blobs_deduped"`
-	BytesTransferred int64    `json:"bytes_transferred"`
+	RemoteName       string         `json:"remote_name"`
+	Direction        string         `json:"direction"`
+	IndexOnly        bool           `json:"index_only,omitempty"`
+	ManifestsSynced  []string       `json:"manifests_synced,omitempty"`
+	ManifestsSkipped []string       `json:"manifests_skipped,omitempty"`
+	BlobsTransferred int            `json:"blobs_transferred"`
+	BlobsDeduped     int            `json:"blobs_deduped"`
+	BytesTransferred int64          `json:"bytes_transferred"`
+	Stats            *TransferStats `json:"stats,omitempty"`
 }
 
 // NamedRepo pairs a human-readable remote name with its opened CAS repository.
@@ -162,12 +163,13 @@ func Push(
 	}
 
 	concurrency := normalizeConcurrency(opts.Concurrency)
-	if concurrency > len(pending) {
-		concurrency = len(pending)
-	}
 	tracker := newProgressTracker(remoteName, "push", concurrency, pendingManifests, opts.OnProgress)
 
-	// Deduplicate concurrent blob checks/uploads across workers so shared blobs upload only once.
+	// Shared blob worker semaphore ensures even 1–2 large multi-file snapshots fan out
+	// up to `concurrency` parallel remote checks/uploads simultaneously.
+	blobSem := make(chan struct{}, concurrency)
+
+	// Deduplicate concurrent blob checks/uploads across all snapshots and entries.
 	type blobCall struct {
 		done chan struct{}
 		err  error
@@ -175,9 +177,9 @@ func Push(
 	var (
 		blobMu   sync.Mutex
 		inFlight = make(map[string]*blobCall)
-		reportMu    sync.Mutex
-		errOnce     sync.Once
-		firstErr    error
+		reportMu sync.Mutex
+		errOnce  sync.Once
+		firstErr error
 	)
 	pushCtx, cancelPush := context.WithCancel(ctx)
 	defer cancelPush()
@@ -189,80 +191,9 @@ func Push(
 		})
 	}
 
-	ensureBlob := func(snapshotID string, entry cas.Entry) error {
-		sha := entry.SHA256
-		blobMu.Lock()
-		if _, done := pushedBlobs[sha]; done {
-			blobMu.Unlock()
-			reportMu.Lock()
-			report.BlobsDeduped++
-			reportMu.Unlock()
-			tracker.addBytes(snapshotID, entry.Size)
-			return nil
-		}
-		if call, active := inFlight[sha]; active {
-			blobMu.Unlock()
-			select {
-			case <-call.done:
-			case <-pushCtx.Done():
-				return pushCtx.Err()
-			}
-			if call.err != nil {
-				return call.err
-			}
-			reportMu.Lock()
-			report.BlobsDeduped++
-			reportMu.Unlock()
-			tracker.addBytes(snapshotID, entry.Size)
-			return nil
-		}
-		call := &blobCall{done: make(chan struct{})}
-		inFlight[sha] = call
-		blobMu.Unlock()
-
-		var (
-			opErr       error
-			transferred bool
-		)
-		exists, hasErr := remoteRepo.HasBlob(pushCtx, sha)
-		if hasErr != nil {
-			opErr = fmt.Errorf("syncer push: check remote blob %s: %w", sha, hasErr)
-		} else if !exists {
-			var onDelta func(int64)
-			if tracker != nil {
-				onDelta = func(d int64) { tracker.addBytes(snapshotID, d) }
-			}
-			if tErr := transferBlobWithProgress(pushCtx, localRepo, remoteRepo, sha, entry.Size, true, onDelta); tErr != nil {
-				opErr = fmt.Errorf("syncer push snapshot %s blob %s: %w", snapshotID, sha, tErr)
-			} else {
-				transferred = true
-			}
-		}
-
-		blobMu.Lock()
-		delete(inFlight, sha)
-		if opErr == nil {
-			pushedBlobs[sha] = struct{}{}
-		}
-		call.err = opErr
-		close(call.done)
-		blobMu.Unlock()
-
-		if opErr != nil {
-			return opErr
-		}
-		reportMu.Lock()
-		if transferred {
-			report.BlobsTransferred++
-			report.BytesTransferred += entry.Size
-		} else {
-			report.BlobsDeduped++
-		}
-		reportMu.Unlock()
-		if !transferred {
-			tracker.addBytes(snapshotID, entry.Size)
-		}
-		return nil
+	snapshotWorkers := concurrency
+	if snapshotWorkers > len(pending) {
+		snapshotWorkers = len(pending)
 	}
 
 	jobsCh := make(chan pushJob, len(pending))
@@ -272,7 +203,7 @@ func Push(
 	close(jobsCh)
 
 	var wg sync.WaitGroup
-	for range concurrency {
+	for range snapshotWorkers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -283,19 +214,140 @@ func Push(
 				m := job.manifest
 				tracker.startItem(m.SnapshotID)
 
-				var jobErr error
+				type waitItem struct {
+					call  *blobCall
+					entry cas.Entry
+				}
+				var (
+					blobWG    sync.WaitGroup
+					waitCalls []waitItem
+					jobErr    error
+					jobErrMu  sync.Mutex
+				)
+				setJobErr := func(err error) {
+					jobErrMu.Lock()
+					if jobErr == nil {
+						jobErr = err
+					}
+					jobErrMu.Unlock()
+					recordErr(err)
+				}
+
 				for _, entry := range m.Entries {
+					if pushCtx.Err() != nil {
+						break
+					}
 					if entry.IsSymlink || entry.SHA256 == "" {
 						continue
 					}
-					if err := ensureBlob(m.SnapshotID, entry); err != nil {
-						jobErr = err
+					sha := entry.SHA256
+
+					blobMu.Lock()
+					if _, done := pushedBlobs[sha]; done {
+						blobMu.Unlock()
+						reportMu.Lock()
+						report.BlobsDeduped++
+						reportMu.Unlock()
+						tracker.recordBlobDone(m.SnapshotID, entry.Size, false)
+						continue
+					}
+					if existing, active := inFlight[sha]; active {
+						blobMu.Unlock()
+						waitCalls = append(waitCalls, waitItem{call: existing, entry: entry})
+						continue
+					}
+					call := &blobCall{done: make(chan struct{})}
+					inFlight[sha] = call
+					blobMu.Unlock()
+
+					// Acquire a blob worker slot without holding blobMu. If canceled while
+					// waiting, clean up inFlight so no waiter can ever block indefinitely.
+					slotAcquired := false
+					select {
+					case blobSem <- struct{}{}:
+						slotAcquired = true
+					case <-pushCtx.Done():
+						blobMu.Lock()
+						delete(inFlight, sha)
+						call.err = pushCtx.Err()
+						close(call.done)
+						blobMu.Unlock()
+					}
+					if !slotAcquired {
+						setJobErr(pushCtx.Err())
 						break
 					}
+
+					blobWG.Add(1)
+					go func(ent cas.Entry, c *blobCall) {
+						defer blobWG.Done()
+						defer func() { <-blobSem }()
+						tracker.workerStart()
+						defer tracker.workerEnd()
+
+						var (
+							opErr       error
+							transferred bool
+						)
+						exists, hasErr := remoteRepo.HasBlob(pushCtx, ent.SHA256)
+						if hasErr != nil {
+							opErr = fmt.Errorf("syncer push: check remote blob %s: %w", ent.SHA256, hasErr)
+						} else if !exists {
+							if tErr := transferBlob(pushCtx, localRepo, remoteRepo, ent.SHA256, ent.Size, true); tErr != nil {
+								opErr = fmt.Errorf("syncer push snapshot %s blob %s: %w", m.SnapshotID, ent.SHA256, tErr)
+							} else {
+								transferred = true
+							}
+						}
+
+						blobMu.Lock()
+						delete(inFlight, ent.SHA256)
+						if opErr == nil {
+							pushedBlobs[ent.SHA256] = struct{}{}
+						}
+						c.err = opErr
+						close(c.done)
+						blobMu.Unlock()
+
+						if opErr != nil {
+							setJobErr(opErr)
+							return
+						}
+						reportMu.Lock()
+						if transferred {
+							report.BlobsTransferred++
+							report.BytesTransferred += ent.Size
+						} else {
+							report.BlobsDeduped++
+						}
+						reportMu.Unlock()
+						tracker.recordBlobDone(m.SnapshotID, ent.Size, transferred)
+					}(entry, call)
+				}
+
+				for _, wi := range waitCalls {
+					select {
+					case <-wi.call.done:
+					case <-pushCtx.Done():
+						setJobErr(pushCtx.Err())
+						continue
+					}
+					if wi.call.err != nil {
+						setJobErr(wi.call.err)
+						continue
+					}
+					reportMu.Lock()
+					report.BlobsDeduped++
+					reportMu.Unlock()
+					tracker.recordBlobDone(m.SnapshotID, wi.entry.Size, false)
+				}
+				blobWG.Wait()
+
+				if jobErr == nil && pushCtx.Err() != nil {
+					jobErr = pushCtx.Err()
 				}
 				if jobErr != nil {
 					tracker.failItem(m.SnapshotID, jobErr)
-					recordErr(jobErr)
 					return
 				}
 
@@ -355,6 +407,7 @@ func Push(
 
 	slices.Sort(report.ManifestsSynced)
 	slices.Sort(report.ManifestsSkipped)
+	report.Stats = tracker.stats(len(report.ManifestsSynced), len(report.ManifestsSkipped), report.BlobsTransferred, report.BlobsDeduped, report.BytesTransferred)
 	if firstErr != nil {
 		return report, firstErr
 	}
@@ -517,7 +570,7 @@ func Pull(
 				continue
 			}
 
-			if err := transferBlob(ctx, remoteRepo, localRepo, entry.SHA256, entry.Size); err != nil {
+			if err := transferBlob(ctx, remoteRepo, localRepo, entry.SHA256, entry.Size, false); err != nil {
 				return report, fmt.Errorf("syncer pull snapshot %s blob %s: %w", m.SnapshotID, entry.SHA256, err)
 			}
 			pulledBlobs[entry.SHA256] = struct{}{}
@@ -621,18 +674,13 @@ func FetchBlobFromRemotes(ctx context.Context, snapshotID, sha256Hex string, dst
 	return fmt.Errorf("syncer fetch blob %s (snapshot %s) failed: %w", sha256Hex, snapshotID, errors.Join(errs...))
 }
 
-func transferBlob(ctx context.Context, src, dst *cas.Repo, sha256Hex string, size int64) error {
-	return transferBlobWithProgress(ctx, src, dst, sha256Hex, size, false, nil)
-}
-
-func transferBlobWithProgress(ctx context.Context, src, dst *cas.Repo, sha256Hex string, size int64, skipExistsCheck bool, onProgress func(delta int64)) error {
+func transferBlob(ctx context.Context, src, dst *cas.Repo, sha256Hex string, size int64, skipExistsCheck bool) error {
 	// Same-key fast path when both repositories share identical encryption state and KeyID.
 	if src.Encrypted() == dst.Encrypted() && src.KeyID() == dst.KeyID() {
-		return src.CopyRawBlobWithProgress(ctx, dst, sha256Hex, skipExistsCheck, onProgress)
+		return src.CopyRawBlobWithProgress(ctx, dst, sha256Hex, skipExistsCheck, nil)
 	}
 
-	// Cross-key path (Review Focus #3): decode and verify plaintext SHA-256 completely
-	// BEFORE calling dst.PutBlob, preventing corrupted source blobs from ever being uploaded.
+	// Cross-key path: decode and verify plaintext SHA-256 completely BEFORE calling dst upload.
 	tmp, err := os.CreateTemp("", "bakguard-reencrypt-*")
 	if err != nil {
 		return fmt.Errorf("create temp spool file: %w", err)
@@ -649,11 +697,13 @@ func transferBlobWithProgress(ctx context.Context, src, dst *cas.Repo, sha256Hex
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind verified temp blob: %w", err)
 	}
-	var reader io.Reader = tmp
-	if onProgress != nil {
-		reader = &progressReader{r: tmp, onRead: onProgress}
+	if skipExistsCheck {
+		if err := dst.PutBlobKnownHash(ctx, tmp, sha256Hex); err != nil {
+			return fmt.Errorf("upload re-encoded blob: %w", err)
+		}
+		return nil
 	}
-	gotHex, _, err := dst.PutBlob(ctx, reader, size)
+	gotHex, _, err := dst.PutBlob(ctx, tmp, size)
 	if err != nil {
 		return fmt.Errorf("upload re-encoded blob: %w", err)
 	}

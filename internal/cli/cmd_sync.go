@@ -17,6 +17,7 @@ func newSyncCmd(app *appContext) *cobra.Command {
 		pullIndex               bool
 		snapshotIDs             []string
 		allowPlaintextSensitive bool
+		concurrencyFlag         int
 	)
 
 	cmd := &cobra.Command{
@@ -62,9 +63,14 @@ func newSyncCmd(app *appContext) *cobra.Command {
 				var rep *syncer.SyncReport
 				var syncErr error
 				if direction == "push" {
+					conc := cfg.EffectiveDaemonConcurrency()
+					if cmd.Flags().Changed("concurrency") && concurrencyFlag > 0 {
+						conc = concurrencyFlag
+					}
 					rep, syncErr = syncer.Push(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PushOptions{
 						SnapshotIDs:             snapshotIDs,
 						AllowPlaintextSensitive: allowPlaintextSensitive,
+						Concurrency:             conc,
 					})
 				} else {
 					rep, syncErr = syncer.Pull(ctx, localRepo, cat, remoteRepo, rCfg, syncer.PullOptions{
@@ -104,6 +110,7 @@ func newSyncCmd(app *appContext) *cobra.Command {
 	f.BoolVar(&pullIndex, "pull-index", false, "on pull, index manifests into catalog as remote-only without downloading blobs")
 	f.StringSliceVar(&snapshotIDs, "snapshot", nil, "specific snapshot ID(s) to sync")
 	f.BoolVar(&allowPlaintextSensitive, "allow-plaintext-sensitive", false, "override sensitive plaintext block on unencrypted remotes (human-only)")
+	f.IntVar(&concurrencyFlag, "concurrency", 0, "number of concurrent upload workers (defaults to config daemon.concurrency)")
 	return cmd
 }
 

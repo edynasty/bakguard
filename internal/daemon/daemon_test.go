@@ -66,8 +66,8 @@ func TestRunnerLifecycleTriggerReloadAndDuplicateGuard(t *testing.T) {
 		MigrateFn: func(ctx context.Context, rawReq json.RawMessage) (string, error) {
 			return "migrated ok", nil
 		},
-		ReloadFn: func() (int, bool, error) {
-			return int(reloadInterval.Load()), false, nil
+		ReloadFn: func() (int, bool, int, error) {
+			return int(reloadInterval.Load()), false, 8, nil
 		},
 	})
 	if err != nil {
@@ -123,8 +123,8 @@ func TestRunnerLifecycleTriggerReloadAndDuplicateGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	if afterReload.IntervalSeconds != 600 || afterReload.PullIndex {
-		t.Fatalf("expected reloaded interval=600 pull_index=false, got: %+v", afterReload)
+	if afterReload.IntervalSeconds != 600 || afterReload.PullIndex || afterReload.Concurrency != 8 {
+		t.Fatalf("expected reloaded interval=600 pull_index=false concurrency=8, got: %+v", afterReload)
 	}
 
 	cancel()
