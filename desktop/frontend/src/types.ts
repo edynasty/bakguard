@@ -13,6 +13,7 @@ export interface CatalogStats {
   snapshot_count: number;
   local_snapshot_count: number;
   remote_only_count: number;
+  local_only_count?: number;
   total_file_count: number;
   total_logical_size: number;
   unique_blob_count: number;

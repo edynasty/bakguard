@@ -411,6 +411,42 @@ export function App() {
   const readyAgentsCount = agentPool.filter((h) => h.rule_installed && h.skill_installed).length;
   const sidebarAgentTotal = agentPool.length;
 
+  const connectorNames = new Set((overview?.connectors || []).map((c) => c.name));
+  const autoCloudTargets = Array.from(
+    new Set(
+      [
+        overview?.primary_target && overview.primary_target !== 'local' ? overview.primary_target : '',
+        ...(overview?.auto_sync_remotes || []),
+      ].filter((name) => Boolean(name) && name !== 'local' && connectorNames.has(name)),
+    ),
+  );
+  const defaultUploadRemote =
+    autoCloudTargets[0] ||
+    (overview?.connectors || []).find((c) => c.type !== 'local')?.name ||
+    '';
+  const daemonHasError =
+    !isActivelySyncing &&
+    Boolean(daemonStatus?.running && !daemonStatus.last_sync_ok && daemonStatus.last_error);
+
+  const handleEnableAutoCloud = async () => {
+    try {
+      const next = await api.setDaemonEnabled({
+        enabled: true,
+        interval_seconds: daemonStatus?.interval_seconds || 300,
+        pull_index: daemonStatus?.pull_index ?? true,
+      });
+      setDaemonStatus(next);
+      if (defaultUploadRemote) {
+        const triggered = await api.triggerDaemonSync(defaultUploadRemote);
+        setDaemonStatus({ ...triggered, syncing: true });
+      }
+      notify(t(locale, 'daemonEnabledMsg'));
+      handleRefreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -442,9 +478,10 @@ export function App() {
               <button
                 type="button"
                 className="toolbar-status toolbar-status-btn no-drag"
+                title={daemonHasError ? daemonStatus?.last_error : undefined}
                 onClick={() => setActiveTab(isActivelySyncing ? 'records' : 'settings')}
               >
-                <span className={`status-dot ${isActivelySyncing ? 'syncing' : 'ok'}`} />
+                <span className={`status-dot ${isActivelySyncing ? 'syncing' : daemonHasError ? 'err' : 'ok'}`} />
                 {isActivelySyncing
                   ? daemonStatus?.progress && daemonStatus.progress.total > 0
                     ? t(locale, 'daemonToolbarSyncingCount', {
@@ -452,9 +489,11 @@ export function App() {
                         total: daemonStatus.progress.total,
                       })
                     : t(locale, 'daemonToolbarSyncing')
-                  : daemonStatus?.running
-                    ? t(locale, 'daemonToolbarActive')
-                    : t(locale, 'vaultHealthy')}
+                  : daemonHasError
+                    ? t(locale, 'daemonToolbarError')
+                    : daemonStatus?.running
+                      ? t(locale, 'daemonToolbarActive')
+                      : t(locale, 'vaultHealthy')}
               </button>
             )}
           </div>
@@ -602,6 +641,14 @@ export function App() {
             onSelectID={setSelectedSnapshotID}
             refreshToken={refreshToken + listRefreshToken}
             syncProgress={daemonStatus?.progress ?? null}
+            defaultUploadRemote={defaultUploadRemote}
+            autoCloudTargets={autoCloudTargets}
+            pendingLocalOnlyCount={overview.stats.local_only_count || 0}
+            daemonRunning={Boolean(daemonStatus?.running)}
+            daemonLastError={daemonHasError ? daemonStatus?.last_error || '' : ''}
+            syncingAll={isActivelySyncing}
+            onSyncAllPush={handleSyncAllPush}
+            onEnableAutoCloud={handleEnableAutoCloud}
             onChanged={handleRefreshAll}
             onTotalCountSync={handleTotalCountSync}
             onNotify={notify}
@@ -615,6 +662,7 @@ export function App() {
             theme={theme}
             onThemeChange={setTheme}
             overview={overview}
+            autoCloudTargets={autoCloudTargets}
             daemonStatus={daemonStatus}
             onDaemonStatusChange={setDaemonStatus}
             onChanged={handleRefreshAll}

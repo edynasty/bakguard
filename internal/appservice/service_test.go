@@ -563,3 +563,95 @@ func TestListSnapshotsDoesNotBlockDuringSync(t *testing.T) {
 		t.Fatalf("expected in-process sync progress in GetDaemonStatus, got %+v", st)
 	}
 }
+
+func TestSaveSnapshotDirectToRemoteOfflineSpoolAndSensitiveGuard(t *testing.T) {
+	root, svc := setupIsolatedEnv(t)
+	ctx := context.Background()
+
+	if _, err := svc.InitVault(ctx, InitVaultRequest{Encrypt: true}); err != nil {
+		t.Fatalf("InitVault: %v", err)
+	}
+
+	// Register an encrypted remote whose backend cannot open (missing rclone remote / invalid path)
+	// and an unencrypted remote to verify the sensitive-plaintext guard stays strict.
+	if _, err := svc.SaveConnector(ctx, ConnectorSaveRequest{
+		Name:         "offline-cloud",
+		Type:         "sftp",
+		Host:         "127.0.0.1",
+		Port:         1,
+		User:         "nobody",
+		Path:         "/nonexistent",
+		Encrypt:      true,
+		InitRepo:     false,
+	}); err != nil {
+		t.Fatalf("SaveConnector offline-cloud: %v", err)
+	}
+	if _, err := svc.SaveConnector(ctx, ConnectorSaveRequest{
+		Name:     "unenc-cloud",
+		Type:     "webdav",
+		Endpoint: "http://127.0.0.1:1/dav",
+		Encrypt:  false,
+		InitRepo: false,
+	}); err != nil {
+		t.Fatalf("SaveConnector unenc-cloud: %v", err)
+	}
+
+	workDir := filepath.Join(root, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	normalFile := filepath.Join(workDir, "notes.txt")
+	if err := os.WriteFile(normalFile, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(workDir, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET_TOKEN=ghp_1234567890abcdefghijklmnopqrstuvwx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Direct-to-remote encrypted target unreachable -> spools locally with warning.
+	if _, err := svc.SetDefaultRouting(ctx, DefaultRoutingRequest{
+		PrimaryTarget: "offline-cloud",
+		KeepLocalCopy: false,
+	}); err != nil {
+		t.Fatalf("SetDefaultRouting offline-cloud: %v", err)
+	}
+	saved, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{
+		Path:   normalFile,
+		Reason: "offline spool test",
+	})
+	if err != nil {
+		t.Fatalf("SaveSnapshot offline fallback returned error: %v", err)
+	}
+	if saved.Manifest == nil || !strings.Contains(saved.SyncWarning, "spooled locally") {
+		t.Fatalf("expected local spool warning, got %+v", saved)
+	}
+	detail, err := svc.GetSnapshot(ctx, saved.Manifest.SnapshotID)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	if !detail.HasLocalBlobs || len(detail.Remotes) != 0 {
+		t.Fatalf("expected spooled local-only snapshot, got has_local=%v remotes=%v", detail.HasLocalBlobs, detail.Remotes)
+	}
+
+	// 2. Direct-to-remote sensitive file to unencrypted target -> MUST remain hard error (never spool).
+	if _, err := svc.SetDefaultRouting(ctx, DefaultRoutingRequest{
+		PrimaryTarget: "unenc-cloud",
+		KeepLocalCopy: false,
+	}); err != nil {
+		t.Fatalf("SetDefaultRouting unenc-cloud: %v", err)
+	}
+	if _, err := svc.SaveSnapshot(ctx, SaveSnapshotRequest{
+		Path:   envFile,
+		Reason: "sensitive guard test",
+	}); !strings.Contains(errString(err), syncer.ErrSensitivePlaintextBlocked.Error()) {
+		t.Fatalf("expected ErrSensitivePlaintextBlocked, got %v", err)
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

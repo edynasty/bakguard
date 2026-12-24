@@ -248,12 +248,12 @@ func TestCatalogFTS5SearchAndRemoteOnly(t *testing.T) {
 		t.Fatalf("ListExpired = (%+v, %v), want [mExpired]", expired, err)
 	}
 
-	// Stats check (3 snapshots, 2 local, 1 remote-only, 4 unique blobs: hashA(1200)+hashShared(1000)+hashB(500)+hashRemote(800) = 3500).
+	// Stats check (3 snapshots, 2 local, 1 remote-only, 1 local-only, 4 unique blobs: hashA(1200)+hashShared(1000)+hashB(500)+hashRemote(800) = 3500).
 	st, err := cat.Stats()
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if st.SnapshotCount != 3 || st.LocalSnapshotCount != 2 || st.RemoteOnlyCount != 1 {
+	if st.SnapshotCount != 3 || st.LocalSnapshotCount != 2 || st.RemoteOnlyCount != 1 || st.LocalOnlyCount != 1 {
 		t.Fatalf("Stats counts = %+v", st)
 	}
 	if st.UniqueBlobCount != 4 || st.UniqueBlobSize != 3500 {

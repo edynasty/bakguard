@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/cas"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/spf13/cobra"
 )
@@ -79,7 +80,7 @@ func newAdoptCmd(app *appContext) *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			cfg, _, _, _, eng, cleanup, err := openLocalVaultAndCatalog(ctx, app, false)
+			cfg, paths, _, _, eng, cleanup, err := openLocalVaultAndCatalog(ctx, app, false)
 			if err != nil {
 				return err
 			}
@@ -111,6 +112,9 @@ func newAdoptCmd(app *appContext) *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+			if !dryRun && len(res.Items) > 0 {
+				daemon.NotifySyncAsync(paths, "")
 			}
 			if app.jsonOut {
 				return writeJSON(cmd.OutOrStdout(), res, app.secrets)

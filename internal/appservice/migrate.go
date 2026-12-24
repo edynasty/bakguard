@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/store/local"
 	"github.com/edynasty/bakguard/internal/syncer"
 )
@@ -41,6 +42,9 @@ func (s *Service) SetConnectorAutoSync(_ context.Context, name string, enabled b
 	}
 	if err := config.Save(paths.ConfigFile, cfg); err != nil {
 		return nil, err
+	}
+	if enabled {
+		daemon.NotifySyncAsync(paths, name)
 	}
 	return nonNilStrings(cfg.Defaults.AutoSyncRemotes), nil
 }

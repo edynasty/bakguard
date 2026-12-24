@@ -10,6 +10,7 @@ interface Props {
   theme: ThemeMode;
   onThemeChange: (th: ThemeMode) => void;
   overview: OverviewResponse;
+  autoCloudTargets?: string[];
   daemonStatus: DaemonStatus | null;
   onDaemonStatusChange: (st: DaemonStatus) => void;
   onChanged: () => void;
@@ -38,6 +39,7 @@ export function SettingsView({
   theme,
   onThemeChange,
   overview,
+  autoCloudTargets = [],
   daemonStatus,
   onDaemonStatusChange,
   onChanged,
@@ -285,6 +287,19 @@ export function SettingsView({
                     })}
                   </div>
                 ) : null}
+                {(overview.stats.local_only_count || 0) > 0 && (
+                  <div className="inset-row-desc" style={{ color: 'var(--accent)' }}>
+                    {t(locale, 'daemonPendingCountLine', { count: overview.stats.local_only_count || 0 })}
+                  </div>
+                )}
+                {autoCloudTargets.length > 0 && (
+                  <div className="inset-row-desc">
+                    {t(locale, 'pendingCloudAutoOn', { targets: autoCloudTargets.join(', ') })}
+                  </div>
+                )}
+                {overview.primary_target && overview.primary_target !== 'local' && !overview.keep_local_copy && (
+                  <div className="inset-row-desc">{t(locale, 'daemonAutoOffloadHint')}</div>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                 {daemonStatus?.running && (

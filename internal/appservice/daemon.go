@@ -218,6 +218,7 @@ func (s *Service) RunDaemonSyncOnce(ctx context.Context, remote string, pullInde
 
 	parts := make([]string, 0, len(targets))
 	var errs []string
+	offloaded := 0
 	for _, name := range targets {
 		pushed := 0
 		pulledIdx := 0
@@ -232,6 +233,7 @@ func (s *Service) RunDaemonSyncOnce(ctx context.Context, remote string, pullInde
 			for _, rep := range pushResp.Reports {
 				pushed += len(rep.ManifestsSynced)
 			}
+			offloaded += len(pushResp.OffloadedIDs)
 		}
 
 		if pullIndex {
@@ -257,6 +259,9 @@ func (s *Service) RunDaemonSyncOnce(ctx context.Context, remote string, pullInde
 	}
 
 	summary := strings.Join(parts, "; ")
+	if offloaded > 0 {
+		summary = fmt.Sprintf("%s, offloaded %d", summary, offloaded)
+	}
 	if len(errs) > 0 {
 		return summary, errors.New(strings.Join(errs, "; "))
 	}

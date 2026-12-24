@@ -981,13 +981,15 @@ input, textarea, pre, code, .selectable {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+  flex-wrap: wrap;
 }
 
 .filter-toggles {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-wrap: wrap;
 }
 
 .filter-chip {
@@ -1046,6 +1048,62 @@ input, textarea, pre, code, .selectable {
   background: var(--amber-soft);
   border-color: transparent;
   color: var(--amber);
+}
+
+.filter-toggle.active.accent {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.pending-cloud-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--accent-soft);
+  flex-shrink: 0;
+}
+
+.pending-cloud-banner.has-error {
+  background: var(--red-soft);
+}
+
+.pending-cloud-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pending-cloud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pending-cloud-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-cloud-banner.has-error .pending-cloud-sub {
+  color: var(--red);
+}
+
+.pending-cloud-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .filter-right-meta {

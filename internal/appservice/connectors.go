@@ -15,6 +15,7 @@ import (
 	"github.com/edynasty/bakguard/internal/cli"
 	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/daemon"
+	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/store"
 	"github.com/edynasty/bakguard/internal/store/gdrive"
 	"github.com/edynasty/bakguard/internal/store/icloud"
@@ -311,7 +312,7 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 		return nil, errors.New("pull_index is only valid for pull")
 	}
 
-	cfg, paths, localRepo, cat, _, cleanup, err := s.openLocalSession(ctx, false)
+	cfg, paths, localRepo, cat, eng, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -367,9 +368,32 @@ func (s *Service) SyncConnector(ctx context.Context, req SyncRequest) (*SyncResp
 		reports = append(reports, rep)
 	}
 
+	var offloadedIDs []string
+	if dir == "push" {
+		s.opMu.Lock()
+		offRep, offErr := syncer.OffloadSyncedLocal(ctx, cfg, localRepo, cat, func(gcCtx context.Context) (int64, error) {
+			res, gcErr := eng.GC(gcCtx, snapshot.GCOptions{
+				GraceWindow:     -1,
+				ForceSingleHost: true,
+			})
+			if gcErr != nil {
+				return 0, gcErr
+			}
+			return res.ReclaimedBytes, nil
+		})
+		s.opMu.Unlock()
+		if offErr != nil {
+			return nil, offErr
+		}
+		if offRep != nil {
+			offloadedIDs = offRep.OffloadedIDs
+		}
+	}
+
 	return &SyncResponse{
-		Direction: dir,
-		Reports:   reports,
+		Direction:    dir,
+		Reports:      reports,
+		OffloadedIDs: offloadedIDs,
 	}, nil
 }
 
@@ -429,6 +453,7 @@ func (s *Service) AuthConnectorLogin(ctx context.Context, name string) (*Connect
 	if err != nil {
 		return nil, err
 	}
+	daemon.NotifySyncAsync(paths, rc.Name)
 	status := inspectAuthStatus(rc, paths, time.Now())
 	return &status, nil
 }

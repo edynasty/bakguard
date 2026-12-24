@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/policy"
 	"github.com/oklog/ulid/v2"
 )
@@ -53,6 +54,9 @@ func (s *Service) SetDefaultRouting(ctx context.Context, req DefaultRoutingReque
 	}
 	if err := config.Save(paths.ConfigFile, cfg); err != nil {
 		return nil, err
+	}
+	if target != "local" {
+		daemon.NotifySyncAsync(paths, target)
 	}
 	return s.getOverviewLocked(ctx)
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/store/gdrive"
 	"github.com/edynasty/bakguard/internal/store/onedrive"
 	rclonestore "github.com/edynasty/bakguard/internal/store/rclone"
@@ -221,6 +222,10 @@ func (s *Service) QuickCloudConnect(ctx context.Context, req QuickCloudConnectRe
 		primaryTarget = ov.PrimaryTarget
 	} else if cfg, _, cfgErr := s.loadConfigAndPaths(); cfgErr == nil {
 		primaryTarget = cfg.EffectivePrimaryTarget()
+	}
+
+	if paths, pErr := s.resolvePaths(); pErr == nil {
+		daemon.NotifySyncAsync(paths, name)
 	}
 
 	return &QuickCloudConnectResponse{
@@ -499,6 +504,10 @@ func (s *Service) quickConnectNativeOAuth(
 		primaryTarget = ov.PrimaryTarget
 	} else if cfg, _, cfgErr := s.loadConfigAndPaths(); cfgErr == nil {
 		primaryTarget = cfg.EffectivePrimaryTarget()
+	}
+
+	if paths, pErr := s.resolvePaths(); pErr == nil {
+		daemon.NotifySyncAsync(paths, name)
 	}
 
 	return &QuickCloudConnectResponse{

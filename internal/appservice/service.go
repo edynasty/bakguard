@@ -18,6 +18,7 @@ import (
 	"github.com/edynasty/bakguard/internal/cli"
 	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/crypto"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/policy"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/store"
@@ -505,25 +506,46 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 			return nil, syncer.ErrSensitivePlaintextBlocked
 		}
 		remoteRepo, closeFn, openErr := s.openRemoteRepo(ctx, rc, paths, true)
+		var directErr error
 		if openErr != nil {
-			return nil, fmt.Errorf("open routed target %q: %w", rc.Name, openErr)
+			directErr = fmt.Errorf("open routed target %q: %w", rc.Name, openErr)
+		} else {
+			remoteEng := &snapshot.Engine{
+				Repo:        remoteRepo,
+				Catalog:     cat,
+				HostID:      eng.HostID,
+				MaxFileSize: eng.MaxFileSize,
+			}
+			m, directErr = remoteEng.Save(ctx, saveOpts)
+			if directErr != nil {
+				closeFn()
+				if errors.Is(directErr, syncer.ErrSensitivePlaintextBlocked) {
+					return nil, directErr
+				}
+			}
 		}
-		remoteEng := &snapshot.Engine{
-			Repo:        remoteRepo,
-			Catalog:     cat,
-			HostID:      eng.HostID,
-			MaxFileSize: eng.MaxFileSize,
+
+		if directErr != nil {
+			// Remote unavailable/expired in direct-to-remote mode: spool locally for daemon auto-sync.
+			m, err = eng.Save(ctx, saveOpts)
+			if err != nil {
+				return nil, err
+			}
+			out.Manifest = m
+			out.SyncWarning = fmt.Sprintf("direct target %q unavailable (%v); spooled locally for auto-sync", rc.Name, directErr)
+			daemon.NotifySyncAsync(paths, rc.Name)
+			return out, nil
 		}
-		m, err = remoteEng.Save(ctx, saveOpts)
-		if err != nil {
-			closeFn()
-			return nil, err
-		}
-		_ = cat.SetHasLocalBlobs(m.SnapshotID, false)
-		_ = cat.MarkRemote(m.SnapshotID, rc.Name, time.Now().UTC())
-		out.Manifest = m
 
 		var warnings []string
+		if err := cat.SetHasLocalBlobs(m.SnapshotID, false); err != nil {
+			warnings = append(warnings, fmt.Sprintf("update local-blob flag: %v", err))
+		}
+		if err := cat.MarkRemote(m.SnapshotID, rc.Name, time.Now().UTC()); err != nil {
+			warnings = append(warnings, fmt.Sprintf("mark remote %q: %v", rc.Name, err))
+		}
+		out.Manifest = m
+
 		for _, repName := range decision.ReplicateTo {
 			repCfg, ok := cfg.GetRemote(repName)
 			if !ok {
@@ -548,6 +570,7 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 		closeFn()
 		if len(warnings) > 0 {
 			out.SyncWarning = strings.Join(warnings, "; ")
+			daemon.NotifySyncAsync(paths, "")
 		}
 		return out, nil
 	}
@@ -565,8 +588,9 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 	if req.AutoSync || decision.PrimaryTarget != "local" {
 		pushTargets = append(pushTargets, decision.ReplicateTo...)
 	}
+	syncedCount := 0
+	var warnings []string
 	if len(pushTargets) > 0 {
-		var warnings []string
 		for _, remoteName := range pushTargets {
 			rc, ok := cfg.GetRemote(remoteName)
 			if !ok {
@@ -587,10 +611,15 @@ func (s *Service) SaveSnapshot(ctx context.Context, req SaveSnapshotRequest) (*S
 				continue
 			}
 			out.SyncReports = append(out.SyncReports, rep)
+			syncedCount++
 		}
 		if len(warnings) > 0 {
 			out.SyncWarning = strings.Join(warnings, "; ")
 		}
+	}
+	if len(warnings) > 0 || (len(pushTargets) > 0 && syncedCount < len(pushTargets)) ||
+		(len(pushTargets) == 0 && (cfg.EffectivePrimaryTarget() != "local" || len(cfg.Defaults.AutoSyncRemotes) > 0)) {
+		daemon.NotifySyncAsync(paths, "")
 	}
 
 	return out, nil
@@ -975,7 +1004,7 @@ func (s *Service) AdoptLegacy(ctx context.Context, req AdoptRequest) (*snapshot.
 	if len(req.Paths) == 0 {
 		return nil, errors.New("at least one legacy file path is required")
 	}
-	cfg, _, _, _, eng, cleanup, err := s.openLocalSession(ctx, false)
+	cfg, paths, _, _, eng, cleanup, err := s.openLocalSession(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -992,7 +1021,7 @@ func (s *Service) AdoptLegacy(ctx context.Context, req AdoptRequest) (*snapshot.
 		return nil, err
 	}
 
-	return eng.Adopt(ctx, snapshot.AdoptOptions{
+	res, err := eng.Adopt(ctx, snapshot.AdoptOptions{
 		Paths:          req.Paths,
 		Reason:         strings.TrimSpace(req.Reason),
 		RetentionClass: retClass,
@@ -1001,6 +1030,13 @@ func (s *Service) AdoptLegacy(ctx context.Context, req AdoptRequest) (*snapshot.
 		PruneSource:    req.PruneSource,
 		DryRun:         req.DryRun,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if !req.DryRun && res != nil && len(res.Items) > 0 {
+		daemon.NotifySyncAsync(paths, "")
+	}
+	return res, nil
 }
 
 // GetAgentStatus reports BakGuard rules/skills/hooks installation status across AI harnesses.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/edynasty/bakguard/internal/config"
 	"github.com/edynasty/bakguard/internal/daemon"
+	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/syncer"
 	"github.com/spf13/cobra"
 )
@@ -95,7 +96,7 @@ func newDaemonRunCmd(app *appContext) *cobra.Command {
 }
 
 func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote string, pullIndex bool) (string, error) {
-	cfg, paths, localRepo, cat, _, cleanup, err := openLocalVaultAndCatalog(ctx, app, false)
+	cfg, paths, localRepo, cat, eng, cleanup, err := openLocalVaultAndCatalog(ctx, app, false)
 	if err != nil {
 		return "", err
 	}
@@ -151,6 +152,22 @@ func runDaemonSyncPass(ctx context.Context, app *appContext, explicitRemote stri
 	}
 
 	summary := strings.Join(parts, "; ")
+	offRep, offErr := syncer.OffloadSyncedLocal(ctx, cfg, localRepo, cat, func(gcCtx context.Context) (int64, error) {
+		res, gcErr := eng.GC(gcCtx, snapshot.GCOptions{
+			GraceWindow:     -1,
+			ForceSingleHost: true,
+		})
+		if gcErr != nil {
+			return 0, gcErr
+		}
+		return res.ReclaimedBytes, nil
+	})
+	if offErr != nil {
+		errs = append(errs, fmt.Sprintf("offload: %v", offErr))
+	} else if offRep != nil && len(offRep.OffloadedIDs) > 0 {
+		summary = fmt.Sprintf("%s, offloaded %d", summary, len(offRep.OffloadedIDs))
+	}
+
 	if len(errs) > 0 {
 		return summary, errors.New(strings.Join(errs, "; "))
 	}

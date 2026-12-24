@@ -149,6 +149,21 @@ func (c *Client) Reload(ctx context.Context) (*Status, error) {
 	return &st, nil
 }
 
+// NotifySyncAsync sends a best-effort, non-blocking sync nudge to the running daemon
+// over its local Unix socket (bounded to 350ms so CLI commands never stall).
+func NotifySyncAsync(paths config.Paths, remote string) {
+	sock := SocketPath(paths)
+	if _, err := os.Stat(sock); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer cancel()
+	_, _ = NewClient(sock).TriggerSync(ctx, TriggerRequest{
+		Remote: strings.TrimSpace(remote),
+		Wait:   false,
+	})
+}
+
 // CombinedStatus merges OS service registration state with a live Unix-socket probe.
 func CombinedStatus(ctx context.Context, cfg *config.Config, paths config.Paths) Status {
 	sock := SocketPath(paths)

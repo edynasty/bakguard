@@ -276,8 +276,9 @@ type SyncRequest struct {
 
 // SyncResponse wraps structured syncer reports.
 type SyncResponse struct {
-	Direction string               `json:"direction"`
-	Reports   []*syncer.SyncReport `json:"reports"`
+	Direction    string               `json:"direction"`
+	Reports      []*syncer.SyncReport `json:"reports"`
+	OffloadedIDs []string             `json:"offloaded_ids,omitempty"`
 }
 
 // AuthPromptEvent is emitted during interactive OAuth2 login so the desktop UI can show browser URL or device code.

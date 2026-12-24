@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/store/gdrive"
 	"github.com/edynasty/bakguard/internal/store/onedrive"
 	"github.com/spf13/cobra"
@@ -119,6 +120,8 @@ func newAuthLoginCmd(app *appContext) *cobra.Command {
 				}
 				entry = buildAuthStatusEntry(rCfg, remoteType, tokenFile, tok.AccessToken, tok.RefreshToken, tok.Scope, tok.Expiry, tok.Valid(now), nil)
 			}
+
+			daemon.NotifySyncAsync(paths, rCfg.Name)
 
 			if app.jsonOut {
 				return writeJSON(cmd.OutOrStdout(), entry, app.secrets)

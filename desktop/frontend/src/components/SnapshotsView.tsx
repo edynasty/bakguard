@@ -27,6 +27,7 @@ import {
   LockIcon,
   RestoreIcon,
   TrashIcon,
+  UploadCloudIcon,
 } from './Icons';
 
 interface Props {
@@ -36,6 +37,14 @@ interface Props {
   onSelectID: (id: string) => void;
   refreshToken: number;
   syncProgress?: SyncProgressSnapshot | null;
+  defaultUploadRemote?: string;
+  autoCloudTargets?: string[];
+  pendingLocalOnlyCount?: number;
+  daemonRunning?: boolean;
+  daemonLastError?: string;
+  syncingAll?: boolean;
+  onSyncAllPush?: () => void;
+  onEnableAutoCloud?: () => void;
   onChanged: () => void;
   onTotalCountSync?: (count: number) => void;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -76,6 +85,14 @@ export function SnapshotsView({
   onSelectID,
   refreshToken,
   syncProgress,
+  defaultUploadRemote = '',
+  autoCloudTargets = [],
+  pendingLocalOnlyCount = 0,
+  daemonRunning = false,
+  daemonLastError = '',
+  syncingAll = false,
+  onSyncAllPush,
+  onEnableAutoCloud,
   onChanged,
   onTotalCountSync,
   onNotify,
@@ -83,6 +100,8 @@ export function SnapshotsView({
   const [retentionFilter, setRetentionFilter] = useState<RetentionFilter>('all');
   const [onlySensitive, setOnlySensitive] = useState(false);
   const [onlyRemote, setOnlyRemote] = useState(false);
+  const [onlyLocalOnly, setOnlyLocalOnly] = useState(false);
+  const [uploadingCloud, setUploadingCloud] = useState(false);
   const [items, setItems] = useState<SnapshotSummary[]>([]);
   const [loadingList, setLoadingList] = useState(false);
 
@@ -194,6 +213,7 @@ export function SnapshotsView({
         let list = rawList;
         if (onlySensitive) list = list.filter((s) => s.sensitive);
         if (onlyRemote) list = list.filter((s) => !s.has_local_blobs);
+        if (onlyLocalOnly) list = list.filter((s) => s.has_local_blobs && !(s.remotes && s.remotes.length > 0));
         setItems(list);
         const curID = selectedIDRef.current;
         if (list.length > 0 && (!curID || !list.some((s) => s.snapshot_id === curID))) {
@@ -211,7 +231,7 @@ export function SnapshotsView({
     return () => {
       active = false;
     };
-  }, [searchQuery, retentionFilter, onlySensitive, onlyRemote, refreshToken, syncReloadTick, onNotify, onSelectID, onTotalCountSync]);
+  }, [searchQuery, retentionFilter, onlySensitive, onlyRemote, onlyLocalOnly, refreshToken, syncReloadTick, onNotify, onSelectID, onTotalCountSync]);
 
   // Arrow-key navigation inside the backups list (native macOS list behavior)
   useEffect(() => {
@@ -366,6 +386,29 @@ export function SnapshotsView({
     }
   };
 
+  const handleUploadToCloud = async (ids: string[]) => {
+    if (!defaultUploadRemote || ids.length === 0) return;
+    setUploadingCloud(true);
+    try {
+      await api.syncConnector({
+        remote: defaultUploadRemote,
+        direction: 'push',
+        snapshot_ids: ids,
+      });
+      onNotify(
+        ids.length === 1
+          ? t(locale, 'uploadToCloudDoneMsg', { remote: defaultUploadRemote })
+          : t(locale, 'uploadToCloudBatchDoneMsg', { count: ids.length, remote: defaultUploadRemote }),
+      );
+      setSyncReloadTick((n) => n + 1);
+      onChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setUploadingCloud(false);
+    }
+  };
+
   const handleDelete = async () => {
     const effectiveMode: SnapshotDeleteMode = canFreeLocal ? deleteActionMode : 'delete';
     if (deleteTargetMode === 'batch') {
@@ -494,6 +537,12 @@ export function SnapshotsView({
   const visibleTags = (m?.tags || []).filter((tag) => !tag.startsWith('legacy:'));
   const checkedSet = new Set(checkedIDs);
   const checkedItems = items.filter((it) => checkedSet.has(it.snapshot_id));
+  const checkedLocalOnlyIDs = checkedItems
+    .filter((it) => it.has_local_blobs && !(it.remotes && it.remotes.length > 0))
+    .map((it) => it.snapshot_id);
+  const isSyncBannerActive = Boolean(
+    syncProgress && syncProgress.total > 0 && syncProgress.completed + syncProgress.failed < syncProgress.total,
+  );
   const deleteDialogRemotes: string[] =
     deleteTargetMode === 'batch'
       ? Array.from(
@@ -546,8 +595,29 @@ export function SnapshotsView({
                 </button>
                 <button
                   type="button"
+                  className={`filter-toggle ${onlyLocalOnly ? 'active accent' : ''}`}
+                  onClick={() =>
+                    setOnlyLocalOnly((v) => {
+                      const next = !v;
+                      if (next) setOnlyRemote(false);
+                      return next;
+                    })
+                  }
+                >
+                  {pendingLocalOnlyCount > 0
+                    ? `${t(locale, 'filterLocalOnly')} (${pendingLocalOnlyCount})`
+                    : t(locale, 'filterLocalOnly')}
+                </button>
+                <button
+                  type="button"
                   className={`filter-toggle ${onlyRemote ? 'active amber' : ''}`}
-                  onClick={() => setOnlyRemote((v) => !v)}
+                  onClick={() =>
+                    setOnlyRemote((v) => {
+                      const next = !v;
+                      if (next) setOnlyLocalOnly(false);
+                      return next;
+                    })
+                  }
                 >
                   {t(locale, 'filterRemoteOnly')}
                 </button>
@@ -579,25 +649,78 @@ export function SnapshotsView({
                   {t(locale, 'selectedCountLabel', { count: checkedIDs.length })}
                 </span>
               </div>
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                disabled={checkedIDs.length === 0}
-                onClick={() => {
-                  setDeleteTargetMode('batch');
-                  setDeleteActionMode('delete');
-                  setShowDeleteConfirm(true);
-                }}
-              >
-                <TrashIcon size={12} />
-                {t(locale, 'batchDeleteBtn', { count: checkedIDs.length })}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {checkedLocalOnlyIDs.length > 0 && defaultUploadRemote && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={uploadingCloud || syncingAll}
+                    onClick={() => void handleUploadToCloud(checkedLocalOnlyIDs)}
+                  >
+                    <UploadCloudIcon size={12} />
+                    {uploadingCloud
+                      ? t(locale, 'uploadingToCloudBtn')
+                      : t(locale, 'batchUploadToCloudBtn', { count: checkedLocalOnlyIDs.length })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={checkedIDs.length === 0}
+                  onClick={() => {
+                    setDeleteTargetMode('batch');
+                    setDeleteActionMode('delete');
+                    setShowDeleteConfirm(true);
+                  }}
+                >
+                  <TrashIcon size={12} />
+                  {t(locale, 'batchDeleteBtn', { count: checkedIDs.length })}
+                </button>
+              </div>
             </div>
           )}
 
-          {syncProgress &&
-            syncProgress.total > 0 &&
-            syncProgress.completed + syncProgress.failed < syncProgress.total && (() => {
+          {!isSyncBannerActive && pendingLocalOnlyCount > 0 && defaultUploadRemote && (
+            <div className={`pending-cloud-banner ${daemonLastError ? 'has-error' : ''}`} role="status">
+              <div className="pending-cloud-info">
+                <div className="pending-cloud-title tabular">
+                  <UploadCloudIcon size={13} />
+                  <span>{t(locale, 'pendingCloudBannerTitle', { count: pendingLocalOnlyCount })}</span>
+                </div>
+                <div className="pending-cloud-sub">
+                  {daemonLastError
+                    ? t(locale, 'pendingCloudAutoErr', { error: daemonLastError })
+                    : daemonRunning && autoCloudTargets.length > 0
+                      ? t(locale, 'pendingCloudAutoOn', { targets: autoCloudTargets.join(', ') })
+                      : t(locale, 'pendingCloudAutoOff')}
+                </div>
+              </div>
+              <div className="pending-cloud-actions">
+                {onSyncAllPush && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={syncingAll || uploadingCloud}
+                    onClick={onSyncAllPush}
+                  >
+                    {t(locale, 'uploadAllNowBtn')}
+                  </button>
+                )}
+                {!daemonRunning && onEnableAutoCloud && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={syncingAll || uploadingCloud}
+                    onClick={onEnableAutoCloud}
+                  >
+                    {t(locale, 'enableAutoCloudBtn')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {isSyncBannerActive && syncProgress && (() => {
               const doneCount = syncProgress.completed + syncProgress.failed;
               const overallPct =
                 syncProgress.bytes_total > 0
@@ -735,9 +858,15 @@ export function SnapshotsView({
                               {t(locale, 'filterSensitive')}
                             </span>
                           )}
-                          {!item.has_local_blobs && (
+                          {!item.has_local_blobs ? (
                             <span className="snap-tag amber">{t(locale, 'remoteOnlyBadge')}</span>
-                          )}
+                          ) : !isQueued && !isUploading && !isUploadError ? (
+                            !item.remotes || item.remotes.length === 0 ? (
+                              <span className="snap-tag accent">{t(locale, 'localOnlyBadge')}</span>
+                            ) : !isJustDone ? (
+                              <span className="snap-tag green">{t(locale, 'syncedBothBadge')}</span>
+                            ) : null
+                          ) : null}
                         </div>
                       </div>
                     </div>
@@ -764,6 +893,17 @@ export function SnapshotsView({
                   </div>
                 </div>
                 <div className="inspector-actions">
+                  {detail?.has_local_blobs && (detail.remotes?.length || 0) === 0 && defaultUploadRemote && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={uploadingCloud || syncingAll}
+                      onClick={() => void handleUploadToCloud([m.snapshot_id])}
+                    >
+                      <UploadCloudIcon size={13} />
+                      {uploadingCloud ? t(locale, 'uploadingToCloudBtn') : t(locale, 'uploadToCloudBtn')}
+                    </button>
+                  )}
                   {isWailsRuntime() && (
                     <button
                       type="button"

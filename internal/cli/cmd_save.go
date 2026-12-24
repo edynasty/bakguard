@@ -10,6 +10,7 @@ import (
 
 	"github.com/edynasty/bakguard/internal/cas"
 	"github.com/edynasty/bakguard/internal/config"
+	"github.com/edynasty/bakguard/internal/daemon"
 	"github.com/edynasty/bakguard/internal/policy"
 	"github.com/edynasty/bakguard/internal/snapshot"
 	"github.com/edynasty/bakguard/internal/syncer"
@@ -101,48 +102,75 @@ func newSaveCmd(app *appContext) *cobra.Command {
 				if routeIn.Sensitive && !rCfg.Encrypt && !rCfg.TrustPrivate {
 					return &ExitError{Code: ExitSensitiveBlocked, Err: syncer.ErrSensitivePlaintextBlocked}
 				}
-				remoteRepo, err := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
-				if err != nil {
-					return fmt.Errorf("open routed target %q: %w", decision.PrimaryTarget, err)
+				remoteRepo, openErr := openOrInitRemoteRepo(ctx, rCfg, paths, app.secrets, true)
+				var directErr error
+				if openErr != nil {
+					directErr = fmt.Errorf("open routed target %q: %w", decision.PrimaryTarget, openErr)
+				} else {
+					remoteEng := &snapshot.Engine{
+						Repo:        remoteRepo,
+						Catalog:     cat,
+						HostID:      eng.HostID,
+						MaxFileSize: eng.MaxFileSize,
+					}
+					manifest, directErr = remoteEng.Save(ctx, saveOpts)
+					if directErr != nil {
+						closeStoreIfCloser(remoteRepo.Store())
+						if errors.Is(directErr, syncer.ErrSensitivePlaintextBlocked) {
+							return &ExitError{Code: ExitSensitiveBlocked, Err: directErr}
+						}
+					}
 				}
-				remoteEng := &snapshot.Engine{
-					Repo:        remoteRepo,
-					Catalog:     cat,
-					HostID:      eng.HostID,
-					MaxFileSize: eng.MaxFileSize,
-				}
-				manifest, err = remoteEng.Save(ctx, saveOpts)
-				if err != nil {
-					closeStoreIfCloser(remoteRepo.Store())
-					return err
-				}
-				_ = cat.SetHasLocalBlobs(manifest.SnapshotID, false)
-				_ = cat.MarkRemote(manifest.SnapshotID, rCfg.Name, time.Now().UTC())
-				out.ManifestV1 = manifest
-				out.SyncedRemotes = append(out.SyncedRemotes, rCfg.Name)
 
-				// Best-effort replicate to any secondary targets from the routing decision.
-				for _, repName := range decision.ReplicateTo {
-					repCfg, ok := cfg.GetRemote(repName)
-					if !ok {
-						continue
-					}
-					repRepo, err := openOrInitRemoteRepo(ctx, repCfg, paths, app.secrets, true)
+				if directErr != nil {
+					// Remote unavailable/expired in direct-to-remote mode: spool locally so the
+					// background daemon can automatically upload and offload once connectivity recovers.
+					manifest, err = eng.Save(ctx, saveOpts)
 					if err != nil {
-						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, err)))
-						continue
+						return err
 					}
-					_, pushErr := syncer.Push(ctx, remoteRepo, cat, repRepo, repCfg, syncer.PushOptions{
-						SnapshotIDs: []string{manifest.SnapshotID},
-					})
-					closeStoreIfCloser(repRepo.Store())
-					if pushErr != nil {
-						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, pushErr)))
-						continue
+					out.ManifestV1 = manifest
+					out.KeptLocal = true
+					out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(
+						fmt.Sprintf("direct target %q unavailable (%v); spooled locally for auto-sync", rCfg.Name, directErr),
+					))
+					daemon.NotifySyncAsync(paths, rCfg.Name)
+				} else {
+					if err := cat.SetHasLocalBlobs(manifest.SnapshotID, false); err != nil {
+						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("update local-blob flag: %v", err)))
 					}
-					out.SyncedRemotes = append(out.SyncedRemotes, repName)
+					if err := cat.MarkRemote(manifest.SnapshotID, rCfg.Name, time.Now().UTC()); err != nil {
+						out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("mark remote %q: %v", rCfg.Name, err)))
+					}
+					out.ManifestV1 = manifest
+					out.SyncedRemotes = append(out.SyncedRemotes, rCfg.Name)
+
+					// Best-effort replicate to any secondary targets from the routing decision.
+					for _, repName := range decision.ReplicateTo {
+						repCfg, ok := cfg.GetRemote(repName)
+						if !ok {
+							continue
+						}
+						repRepo, err := openOrInitRemoteRepo(ctx, repCfg, paths, app.secrets, true)
+						if err != nil {
+							out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, err)))
+							continue
+						}
+						_, pushErr := syncer.Push(ctx, remoteRepo, cat, repRepo, repCfg, syncer.PushOptions{
+							SnapshotIDs: []string{manifest.SnapshotID},
+						})
+						closeStoreIfCloser(repRepo.Store())
+						if pushErr != nil {
+							out.SyncWarnings = append(out.SyncWarnings, app.secrets.redact(fmt.Sprintf("replicate %q: %v", repName, pushErr)))
+							continue
+						}
+						out.SyncedRemotes = append(out.SyncedRemotes, repName)
+					}
+					closeStoreIfCloser(remoteRepo.Store())
+					if len(out.SyncWarnings) > 0 {
+						daemon.NotifySyncAsync(paths, "")
+					}
 				}
-				closeStoreIfCloser(remoteRepo.Store())
 			} else {
 				// Standard local-first save (kept on local disk + optional push to primary/replicas).
 				manifest, err = eng.Save(ctx, saveOpts)
@@ -209,6 +237,11 @@ func newSaveCmd(app *appContext) *cobra.Command {
 							continue
 						}
 						out.SyncedRemotes = append(out.SyncedRemotes, rName)
+					}
+					if len(out.SyncWarnings) > 0 || (len(pushTargets) > 0 && len(out.SyncedRemotes) < len(pushTargets)) {
+						daemon.NotifySyncAsync(paths, "")
+					} else if len(pushTargets) == 0 && (cfg.EffectivePrimaryTarget() != "local" || len(cfg.Defaults.AutoSyncRemotes) > 0) {
+						daemon.NotifySyncAsync(paths, "")
 					}
 				}
 			}

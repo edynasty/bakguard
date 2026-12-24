@@ -75,6 +75,7 @@ type Stats struct {
 	SnapshotCount      int64                        `json:"snapshot_count"`
 	LocalSnapshotCount int64                        `json:"local_snapshot_count"`
 	RemoteOnlyCount    int64                        `json:"remote_only_count"`
+	LocalOnlyCount     int64                        `json:"local_only_count"`
 	TotalFileCount     int64                        `json:"total_file_count"`
 	TotalLogicalSize   int64                        `json:"total_logical_size"`
 	UniqueBlobCount    int64                        `json:"unique_blob_count"`
@@ -529,16 +530,18 @@ func (c *Catalog) Stats() (Stats, error) {
 	err := c.db.QueryRow(`
 		SELECT
 			COUNT(*),
-			COALESCE(SUM(CASE WHEN has_local_blobs = 1 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN has_local_blobs = 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(file_count), 0),
-			COALESCE(SUM(total_size), 0),
-			COALESCE(SUM(CASE WHEN sensitive = 1 THEN 1 ELSE 0 END), 0)
-		FROM snapshots
+			COALESCE(SUM(CASE WHEN s.has_local_blobs = 1 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN s.has_local_blobs = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN s.has_local_blobs = 1 AND NOT EXISTS (SELECT 1 FROM snapshot_remotes sr WHERE sr.snapshot_id = s.snapshot_id) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(s.file_count), 0),
+			COALESCE(SUM(s.total_size), 0),
+			COALESCE(SUM(CASE WHEN s.sensitive = 1 THEN 1 ELSE 0 END), 0)
+		FROM snapshots s
 	`).Scan(
 		&st.SnapshotCount,
 		&st.LocalSnapshotCount,
 		&st.RemoteOnlyCount,
+		&st.LocalOnlyCount,
 		&st.TotalFileCount,
 		&st.TotalLogicalSize,
 		&st.SensitiveCount,
