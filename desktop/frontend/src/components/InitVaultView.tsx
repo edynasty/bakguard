@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { api, isWailsRuntime } from '../api';
+import appIcon from '../assets/appicon.png';
 import { t } from '../i18n';
 import type { Locale, OverviewResponse } from '../types';
-import { FolderIcon, ShieldCheckIcon } from './Icons';
+import { FolderIcon } from './Icons';
 
 interface Props {
   locale: Locale;
@@ -38,7 +39,7 @@ export function InitVaultView({ locale, defaultVaultPath, onInitialized, onNotif
       <div className="init-card no-drag">
         <div className="init-hero">
           <div className="init-hero-icon">
-            <ShieldCheckIcon size={32} />
+            <img src={appIcon} alt="BakGuard" className="init-hero-icon-img" draggable={false} />
           </div>
           <h1>{t(locale, 'initTitle')}</h1>
           <p>{t(locale, 'initSubtitle')}</p>
