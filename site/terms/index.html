@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Terms of Service — BakGuard</title>
+  <meta name="description" content="Terms of Service for BakGuard open-source backup management software.">
+  <link rel="icon" type="image/png" href="../assets/icon-light.png" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/png" href="../assets/icon-dark.png" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../">
+        <picture>
+          <source srcset="../assets/icon-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="../assets/icon-light.png" alt="BakGuard icon" width="28" height="28">
+        </picture>
+        <span>BakGuard</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../">Home</a>
+        <a href="../privacy/">Privacy Policy</a>
+        <a href="./" aria-current="page">Terms</a>
+        <a href="https://github.com/edynasty/bakguard" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <article class="prose">
+      <div class="prose-header">
+        <h1>Terms of Service</h1>
+        <p class="prose-meta">Effective date: December 24, 2026 · Applies to the BakGuard desktop app and CLI</p>
+      </div>
+
+      <section>
+        <h2>1. Open-Source License</h2>
+        <p>
+          BakGuard is free, open-source software distributed under the
+          <a href="https://github.com/edynasty/bakguard/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>.
+          By downloading, building, or using BakGuard, you agree to the terms of that license and these Terms of Service.
+        </p>
+      </section>
+
+      <section>
+        <h2>2. Disclaimer of Warranty (“AS IS”)</h2>
+        <p>
+          THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+          TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+          THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR DATA LOSS ARISING FROM OR IN CONNECTION
+          WITH THE SOFTWARE OR ITS USE.
+        </p>
+      </section>
+
+      <section>
+        <h2>3. Your Responsibilities</h2>
+        <ul>
+          <li>
+            <strong>Encryption Keys &amp; Recovery Kits:</strong> Because BakGuard uses client-side encryption, project
+            maintainers cannot recover lost encryption keys, passphrases, or recovery kits. You are solely responsible
+            for safeguarding them.
+          </li>
+          <li>
+            <strong>Backup Verification:</strong> You are responsible for regularly verifying backup integrity and
+            restore procedures (for example, using <code>bakguard verify</code> and test restores) before relying on any
+            snapshot for critical data.
+          </li>
+          <li>
+            <strong>Storage Targets &amp; Credentials:</strong> You are responsible for configuring appropriate access
+            controls, permissions, and retention policies on any local directory, private server, or cloud storage
+            provider you connect.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>4. Third-Party Services</h2>
+        <p>
+          When you connect third-party storage services (such as Google Drive, Microsoft OneDrive, Apple iCloud Drive,
+          S3-compatible object storage, WebDAV, or SFTP hosts), your use of those services is governed by their respective
+          terms of service and privacy policies. BakGuard is not affiliated with or endorsed by those providers.
+        </p>
+      </section>
+
+      <section>
+        <h2>5. Privacy &amp; Contact</h2>
+        <p>
+          Please review the <a href="../privacy/">BakGuard Privacy Policy</a> for details on how BakGuard handles local
+          credentials and Google Drive API access. For questions or feedback, open an issue at
+          <a href="https://github.com/edynasty/bakguard/issues" rel="noopener noreferrer">github.com/edynasty/bakguard/issues</a>.
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>© 2026 BakGuard Contributors · Open source under the MIT License</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="../">Home</a>
+        <a href="../privacy/">Privacy Policy</a>
+        <a href="https://github.com/edynasty/bakguard/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>
+        <a href="https://github.com/edynasty/bakguard" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

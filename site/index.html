@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>BakGuard — Engineering Backup Vault for AI Agents &amp; Developers</title>
+  <meta name="description" content="BakGuard is an open-source, local-first macOS desktop app and CLI that replaces scattered AI agent .bak files with a deterministic decision gate, client-side AES-256-GCM encrypted vault, and 3-2-1 replication.">
+  <!-- Optional Google Search Console verification tag:
+  <meta name="google-site-verification" content="YOUR_VERIFICATION_TOKEN">
+  -->
+  <link rel="icon" type="image/png" href="./assets/icon-light.png" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/png" href="./assets/icon-dark.png" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./">
+        <picture>
+          <source srcset="./assets/icon-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="./assets/icon-light.png" alt="BakGuard icon" width="28" height="28">
+        </picture>
+        <span>BakGuard</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#google-drive">Google Drive Access</a>
+        <a href="./privacy/">Privacy Policy</a>
+        <a href="./terms/">Terms</a>
+        <a href="https://github.com/edynasty/bakguard" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <picture>
+        <source srcset="./assets/icon-dark.png" media="(prefers-color-scheme: dark)">
+        <img class="hero-icon" src="./assets/icon-light.png" alt="BakGuard Archive Tray icon" width="96" height="96">
+      </picture>
+      <span class="eyebrow">Open Source · MIT License · Local-First</span>
+      <h1>Backup discipline for AI agents and developers</h1>
+      <p class="hero-subtitle">
+        <strong>BakGuard</strong> is a native macOS desktop app and CLI that stops AI coding agents from leaving scattered
+        <code>.bak</code> files—routing snapshots into a deduplicated, client-side encrypted vault across local storage,
+        your private server, and personal cloud drives.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/edynasty/bakguard" rel="noopener noreferrer">View on GitHub</a>
+        <a class="btn btn-secondary" href="./privacy/">Privacy Policy</a>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="section-header">
+        <h2>Core Capabilities</h2>
+        <p>Built to keep working trees clean while guaranteeing recoverable, encrypted backups you control.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <h3>Deterministic Policy Gate</h3>
+          <p>
+            <code>bakguard check</code> evaluates Git tracking, dirty state, existing unexpired snapshots, and secret
+            sensitivity before edits happen—preventing redundant backups and flagging legacy <code>.bak</code> clutter.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Client-Side Encrypted CAS Vault</h3>
+          <p>
+            Snapshots are deduplicated by SHA-256, compressed with <code>zstd</code>, and encrypted locally with
+            streaming <code>BKG1</code> AES-256-GCM before leaving your machine. Keys stay in <code>0600</code> local storage.
+          </p>
+        </article>
+        <article class="card">
+          <h3>3-2-1 Storage Connectors</h3>
+          <p>
+            Keep backups locally and replicate additively to private AIO/NAS hosts (SFTP, WebDAV, S3, or self-hosted
+            <code>bakguard server</code>) and mainstream cloud drives including iCloud Drive, Google Drive, and OneDrive.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Cross-Agent Integration</h3>
+          <p>
+            One-command Rules, Skills, and opt-in <code>PreToolUse</code> hook installers for Antigravity, Claude Code,
+            Codex, Cursor, OpenCode, and other AI coding harnesses—with full uninstall support.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section id="google-drive" class="section">
+      <div class="transparency-panel">
+        <div class="section-header">
+          <h2>Google Drive Integration &amp; Data Transparency</h2>
+          <p>
+            When you choose to connect Google Drive as a remote backup target, BakGuard follows strict least-privilege
+            and zero-server principles.
+          </p>
+        </div>
+        <ul class="transparency-list">
+          <li>
+            <strong>Minimal Scope (<code>drive.file</code>):</strong> BakGuard requests only the non-sensitive
+            <code>https://www.googleapis.com/auth/drive.file</code> scope so it can create and manage its own isolated
+            <code>BakGuard/</code> folder and read Drive storage quota metadata. It cannot list, read, or modify any other
+            files in your Google Drive.
+          </li>
+          <li>
+            <strong>End-to-End Encryption Before Upload:</strong> Backups are encrypted on your device with AES-256-GCM
+            before transmission. Sensitive files are blocked from unencrypted remotes automatically.
+          </li>
+          <li>
+            <strong>Direct Device-to-Drive Transfer:</strong> All OAuth tokens remain locally on your computer with
+            <code>0600</code> file permissions. Traffic flows directly between your device and Google APIs over HTTPS—there
+            are no developer-operated servers, tracking scripts, or analytics.
+          </li>
+        </ul>
+        <p class="inline-note">
+          Read the full <a href="./privacy/">Privacy Policy</a> (including our Google API Services User Data Policy
+          Limited Use disclosure) and <a href="./terms/">Terms of Service</a>.
+        </p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="card">
+        <h3>Quick Start</h3>
+        <pre><code># Build and install the CLI from source
+git clone https://github.com/edynasty/bakguard.git
+cd bakguard
+make build
+
+# Initialize an encrypted local vault and inspect a file before editing
+./bin/bakguard init --encrypt
+./bin/bakguard check /path/to/config.yaml --json</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>© 2026 BakGuard Contributors · Open source under the MIT License</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="./privacy/">Privacy Policy</a>
+        <a href="./terms/">Terms of Service</a>
+        <a href="https://github.com/edynasty/bakguard/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>
+        <a href="https://github.com/edynasty/bakguard" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
